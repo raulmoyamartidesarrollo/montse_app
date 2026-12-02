@@ -7,6 +7,9 @@ import React, {
 
 import {
   ActivityIndicator,
+  Alert,
+  Keyboard,
+  TextInput,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -38,20 +41,29 @@ import { colors } from '../../theme/colors';
 
 import type {
   CenterVacation,
+  VacationDateRange,
   CenterVacationCursor,
   GetCenterVacationsInput,
 } from '../../types/centerVacations';
 
 import {
   getCenterVacations,
+  createCenterVacation,
+  deleteCenterVacation,
 } from '../../services/centerVacations';
+
+import {
+  MAX_VACATION_REASON_LENGTH,
+} from '../../types/centerVacations';
 
 import {
   formatVacationRange,
   getVacationDurationDays,
   getVacationDatesInMonth,
   getVacationStatus,
+  normalizeVacationRange,
   isDateInVacationRange,
+  doVacationRangesOverlap,
 } from '../../utils/centerVacationDates';
 
 import {
@@ -64,6 +76,8 @@ import {
 import MonthlyCalendar, {
   type CalendarDayMark,
 } from '../../components/admin/schedules/MonthlyCalendar';
+
+import VacationCard from '../../components/admin/schedules/VacationCard';
 
 type ViewMode = 'calendar' | 'list';
 
@@ -113,6 +127,44 @@ export default function CenterVacationsScreen() {
   const [hasMore, setHasMore] =
     useState(false);
 
+  const [selectionAnchor, setSelectionAnchor] =
+    useState<string | null>(null);
+
+  const [selectedRange, setSelectedRange] =
+    useState<VacationDateRange | undefined>();
+
+  const [selectionError, setSelectionError] =
+    useState<string | null>(null);
+
+  const [reason, setReason] =
+    useState('');
+
+  const [saving, setSaving] =
+    useState(false);
+
+  const [saveSuccess, setSaveSuccess] =
+    useState<string | null>(null);
+
+  const [deletingVacationId, setDeletingVacationId] =
+    useState<string | null>(null);
+
+  const [deleteError, setDeleteError] =
+    useState<string | null>(null);
+
+  const deletingRef = useRef(false);
+
+  const deleteAlertRef = useRef<object | null>(null);
+
+  const savingRef = useRef(false);
+
+  function isMutationLocked() {
+    return (
+      savingRef.current ||
+      deletingRef.current ||
+      deleteAlertRef.current !== null
+    );
+  }
+
   const cursorRef =
     useRef<CenterVacationCursor | null>(null);
 
@@ -126,7 +178,20 @@ export default function CenterVacationsScreen() {
   const requestIdRef = useRef(0);
 
   const isBusy =
-    loading || refreshing || loadingMore;
+    loading ||
+    refreshing ||
+    loadingMore ||
+    saving ||
+    deletingVacationId !== null;
+
+  const canConfirm =
+    selectedRange !== undefined &&
+    selectionAnchor === null &&
+    selectedRange.startDateISO >= getCenterTodayISO() &&
+    !isBusy &&
+    !error &&
+    !paginationError &&
+    !selectionError;
 
   // ==================================================
   // MARCAR VACACIONES EN EL CALENDARIO
@@ -346,13 +411,30 @@ export default function CenterVacationsScreen() {
       return () => {
         focusedRef.current = false;
         loadingRef.current = false;
+        deleteAlertRef.current = null;
 
         requestIdRef.current += 1;
       };
     }, [loadVacations])
   );
 
+  function clearSelection() {
+    if (isMutationLocked()) {
+      return;
+    }
+
+    Keyboard.dismiss();
+
+    setSelectionAnchor(null);
+    setSelectedRange(undefined);
+    setSelectionError(null);
+    setReason('');
+    setSaveSuccess(null);
+  }
+
   function resetVacationQuery() {
+    setDeleteError(null);
+
     requestIdRef.current += 1;
 
     loadingRef.current = false;
@@ -377,18 +459,21 @@ export default function CenterVacationsScreen() {
 
   function handleViewModeChange(nextViewMode: ViewMode) {
     if (
+      isMutationLocked() ||
       nextViewMode === viewMode ||
       !navigation.isFocused()
     ) {
       return;
     }
 
+    clearSelection();
     resetVacationQuery();
     setViewMode(nextViewMode);
   }
 
   function handleFilterChange(nextFilter: VacationFilter) {
     if (
+      isMutationLocked() ||
       viewMode !== 'list' ||
       nextFilter === filter ||
       !navigation.isFocused()
@@ -402,6 +487,7 @@ export default function CenterVacationsScreen() {
 
   function handleMonthChange(nextMonthISO: string) {
     if (
+      isMutationLocked() ||
       viewMode !== 'calendar' ||
       !isValidDateISO(nextMonthISO) ||
       !navigation.isFocused()
@@ -422,6 +508,7 @@ export default function CenterVacationsScreen() {
 
   function handleCalendarDayPress(dateISO: string) {
     if (
+      isMutationLocked() ||
       isBusy ||
       loadingRef.current ||
       error ||
@@ -434,27 +521,227 @@ export default function CenterVacationsScreen() {
       return;
     }
 
+    setSelectionError(null);
+    setSaveSuccess(null);
+
+    const todayISO = getCenterTodayISO();
+
     const existingVacation = vacations.find(
       (vacation) =>
-        isDateInVacationRange(dateISO, vacation)
+        isDateInVacationRange(
+          dateISO,
+          vacation
+        )
     );
 
+    // No seleccionar días ocupados.
+
     if (existingVacation) {
-      navigation.navigate('CenterVacationForm', {
-        vacation: existingVacation,
+      setSelectionError(
+        'Este día pertenece a un periodo de vacaciones existente.'
+      );
+
+      return;
+    }
+
+    // Primera pulsación:
+    // comenzar un nuevo periodo.
+
+    if (
+      selectionAnchor === null ||
+      selectionAnchor < todayISO
+    ) {
+      setSelectionAnchor(dateISO);
+
+      setSelectedRange({
+        startDateISO: dateISO,
+        endDateISO: dateISO,
       });
 
       return;
     }
 
-    navigation.navigate('CenterVacationForm', {
-      dateISO,
-    });
+    // Segunda pulsación:
+    // completar el periodo.
+
+    const range = normalizeVacationRange(
+      selectionAnchor,
+      dateISO
+    );
+
+    const hasOverlap = vacations.some(
+      (vacation) =>
+        doVacationRangesOverlap(
+          range,
+          vacation
+        )
+    );
+
+    if (hasOverlap) {
+      setSelectionError(
+        'El periodo seleccionado coincide con otras vacaciones del centro.'
+      );
+
+      return;
+    }
+
+    setSelectedRange(range);
+    setSelectionAnchor(null);
   }
 
-  function handleCreateVacation() {
+  async function handleConfirmVacation() {
+    if (
+      !canConfirm ||
+      !selectedRange ||
+      isMutationLocked() ||
+      loadingRef.current ||
+      !navigation.isFocused()
+    ) {
+      return;
+    }
+
+    const range = { ...selectedRange };
+
+    const vacationReason = reason.trim();
+
+    if (
+      range.startDateISO < getCenterTodayISO() ||
+      range.endDateISO < range.startDateISO
+    ) {
+      setSelectionError(
+        'Selecciona un periodo de vacaciones válido desde hoy.'
+      );
+
+      return;
+    }
+
+    if (
+      vacationReason.length >
+      MAX_VACATION_REASON_LENGTH
+    ) {
+      setSelectionError(
+        'El motivo de las vacaciones es demasiado largo.'
+      );
+
+      return;
+    }
+
+    savingRef.current = true;
+
+    Keyboard.dismiss();
+
+    setSaving(true);
+    setSelectionError(null);
+    setSaveSuccess(null);
+
+    let creationRequested = false;
+
+    try {
+      // Comprobar el rango completo, no solamente
+      // las vacaciones del mes visible.
+
+      const result = await getCenterVacations({
+        fromDateISO: range.startDateISO,
+        toDateISO: range.endDateISO,
+        limit: 1,
+      });
+
+      if (!navigation.isFocused()) {
+        return;
+      }
+
+      if (
+        result.vacations.length > 0 ||
+        result.hasMore
+      ) {
+        setSelectionError(
+          'El periodo seleccionado coincide con otras vacaciones del centro.'
+        );
+
+        return;
+      }
+
+      // El backend vuelve a comprobar los
+      // solapamientos dentro de la transacción.
+
+      creationRequested = true;
+
+      await createCenterVacation({
+        startDateISO: range.startDateISO,
+        endDateISO: range.endDateISO,
+        reason: vacationReason,
+      });
+
+      // Limpiar únicamente después de confirmar
+      // que Firebase ha guardado correctamente.
+
+      setSelectionAnchor(null);
+      setSelectedRange(undefined);
+      setReason('');
+      setSelectionError(null);
+
+      setSaveSuccess(
+        'Las vacaciones se han guardado correctamente.'
+      );
+
+      if (navigation.isFocused()) {
+        await loadVacations('refresh');
+      }
+
+    } catch (saveError) {
+      const code =
+        typeof saveError === 'object' &&
+        saveError !== null &&
+        'code' in saveError
+          ? String(saveError.code)
+          : '';
+
+      if (code === 'functions/already-exists') {
+        setSelectionError(
+          'El periodo seleccionado coincide con otras vacaciones del centro.'
+        );
+      } else if (
+        code === 'functions/permission-denied'
+      ) {
+        setSelectionError(
+          'No tienes permisos para gestionar las vacaciones.'
+        );
+      } else if (
+        code === 'functions/unauthenticated'
+      ) {
+        setSelectionError(
+          'Tu sesión ha caducado. Vuelve a iniciar sesión.'
+        );
+      } else if (
+        code === 'functions/failed-precondition'
+      ) {
+        setSelectionError(
+          'No se puede guardar este periodo. Revisa las fechas y actualiza las vacaciones.'
+        );
+      } else {
+        setSelectionError(
+          creationRequested
+            ? 'No se ha podido confirmar el guardado. Actualiza el calendario antes de volver a intentarlo.'
+            : 'No se ha podido comprobar el periodo. Revisa tu conexión.'
+        );
+      }
+
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
+  }
+
+  // ==================================================
+  // EDITAR VACACIONES EXISTENTES
+  // ==================================================
+
+  function handleEditVacation(
+    vacation: CenterVacation
+  ) {
     if (
       isBusy ||
+      isMutationLocked() ||
       loadingRef.current ||
       error ||
       paginationError ||
@@ -463,21 +750,184 @@ export default function CenterVacationsScreen() {
       return;
     }
 
-    const todayISO = getCenterTodayISO();
+    const status = getVacationStatus(
+      vacation,
+      getCenterTodayISO()
+    );
 
-    const initialDateISO =
-      viewMode === 'calendar' &&
-      monthISO > todayISO
-        ? monthISO
-        : todayISO;
+    if (status === 'past') {
+      return;
+    }
 
-    navigation.navigate('CenterVacationForm', {
-      dateISO: initialDateISO,
-    });
+    navigation.navigate(
+      'CenterVacationForm',
+      {
+        vacation,
+      }
+    );
+  }
+
+  // ==================================================
+  // ELIMINAR VACACIONES EXISTENTES
+  // ==================================================
+
+  async function handleDeleteVacation(
+    vacation: CenterVacation
+  ) {
+    if (
+      isMutationLocked() ||
+      loadingRef.current ||
+      !navigation.isFocused() ||
+      getVacationStatus(
+        vacation,
+        getCenterTodayISO()
+      ) !== 'upcoming'
+    ) {
+      return;
+    }
+
+    deletingRef.current = true;
+
+    Keyboard.dismiss();
+
+    setDeletingVacationId(vacation.id);
+    setDeleteError(null);
+    setSaveSuccess(null);
+
+    try {
+      await deleteCenterVacation({
+        vacationId: vacation.id,
+      });
+
+      // Retirar el periodo eliminado del estado local.
+
+      setVacations((previous) =>
+        previous.filter(
+          (item) => item.id !== vacation.id
+        )
+      );
+
+    } catch (deleteFailure) {
+      const code =
+        typeof deleteFailure === 'object' &&
+        deleteFailure !== null &&
+        'code' in deleteFailure
+          ? String(deleteFailure.code)
+          : '';
+
+      if (code === 'functions/not-found') {
+        setVacations((previous) =>
+          previous.filter(
+            (item) => item.id !== vacation.id
+          )
+        );
+
+      } else if (
+        code === 'functions/permission-denied'
+      ) {
+        setDeleteError(
+          'No tienes permisos para eliminar vacaciones.'
+        );
+
+      } else if (
+        code === 'functions/unauthenticated'
+      ) {
+        setDeleteError(
+          'Tu sesión ha caducado. Vuelve a iniciar sesión.'
+        );
+
+      } else if (
+        code === 'functions/failed-precondition'
+      ) {
+        setDeleteError(
+          'No se pueden eliminar estas vacaciones. Comprueba su estado actual.'
+        );
+
+      } else {
+        setDeleteError(
+          'No se ha podido confirmar la eliminación. Revisa el listado actualizado antes de volver a intentarlo.'
+        );
+      }
+
+    } finally {
+      try {
+        if (navigation.isFocused()) {
+          await loadVacations('initial');
+        }
+      } finally {
+        deletingRef.current = false;
+        setDeletingVacationId(null);
+      }
+    }
+  }
+
+  function confirmDeleteVacation(
+    vacation: CenterVacation
+  ) {
+    if (
+      isBusy ||
+      isMutationLocked() ||
+      loadingRef.current ||
+      error ||
+      paginationError ||
+      !navigation.isFocused() ||
+      getVacationStatus(
+        vacation,
+        getCenterTodayISO()
+      ) !== 'upcoming'
+    ) {
+      return;
+    }
+
+    const alertToken = {};
+
+    deleteAlertRef.current = alertToken;
+
+    function releaseAlert() {
+      if (deleteAlertRef.current === alertToken) {
+        deleteAlertRef.current = null;
+      }
+    }
+
+    Keyboard.dismiss();
+
+    Alert.alert(
+      'Eliminar vacaciones',
+      `${formatVacationRange(vacation)}.\n\n¿Quieres eliminar este periodo de vacaciones? Esta acción no se puede deshacer. Las citas existentes no se modificarán.`,
+      [
+        {
+          text: 'Cancelar',
+          style: 'cancel',
+          onPress: releaseAlert,
+        },
+        {
+          text: 'Eliminar',
+          style: 'destructive',
+          onPress: () => {
+            if (
+              deleteAlertRef.current !== alertToken
+            ) {
+              return;
+            }
+
+            releaseAlert();
+
+            if (navigation.isFocused()) {
+              void handleDeleteVacation(vacation);
+            }
+          },
+        },
+      ],
+      {
+        cancelable: true,
+        onDismiss: releaseAlert,
+      }
+    );
   }
 
   function handleRefresh() {
     if (
+      isMutationLocked() ||
       loadingRef.current ||
       !navigation.isFocused()
     ) {
@@ -491,6 +941,7 @@ export default function CenterVacationsScreen() {
 
   function handleLoadMore() {
     if (
+      isMutationLocked() ||
       viewMode !== 'list' ||
       !hasMore ||
       loadingRef.current ||
@@ -505,6 +956,8 @@ export default function CenterVacationsScreen() {
   return (
     <View style={styles.container}>
       <ScrollView
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
         contentContainerStyle={{
           paddingTop: insets.top + 24,
           paddingBottom: insets.bottom + 110,
@@ -525,7 +978,12 @@ export default function CenterVacationsScreen() {
         <View style={styles.header}>
           <Pressable
             style={styles.backButton}
-            onPress={() => navigation.goBack()}
+            onPress={() => {
+              if (!isMutationLocked()) {
+                navigation.goBack();
+              }
+            }}
+            disabled={saving || deletingVacationId !== null}
             accessibilityRole="button"
             accessibilityLabel="Volver"
           >
@@ -568,43 +1026,6 @@ export default function CenterVacationsScreen() {
             </Text>
           </View>
         </View>
-
-        {/* AÑADIR VACACIONES */}
-
-        <Pressable
-          style={[
-            styles.addButton,
-            (
-              isBusy ||
-              !!error ||
-              !!paginationError
-            ) && styles.addButtonDisabled,
-          ]}
-          onPress={handleCreateVacation}
-          disabled={
-            isBusy ||
-            !!error ||
-            !!paginationError
-          }
-          accessibilityRole="button"
-          accessibilityLabel="Añadir vacaciones"
-          accessibilityState={{
-            disabled:
-              isBusy ||
-              !!error ||
-              !!paginationError,
-          }}
-        >
-          <Ionicons
-            name="add-circle-outline"
-            size={23}
-            color={colors.white}
-          />
-
-          <Text style={styles.addButtonText}>
-            Añadir vacaciones
-          </Text>
-        </Pressable>
 
         {/* SELECTOR DE VISTA */}
 
@@ -685,6 +1106,8 @@ export default function CenterVacationsScreen() {
               todayISO={getCenterTodayISO()}
               minimumDateISO={getCenterTodayISO()}
               markedDates={markedDates}
+              selectedRange={selectedRange}
+              disabled={saving || deletingVacationId !== null}
               onMonthChange={handleMonthChange}
               onDayPress={handleCalendarDayPress}
               daysDisabled={
@@ -701,6 +1124,173 @@ export default function CenterVacationsScreen() {
                 Vacaciones del centro
               </Text>
             </View>
+          </View>
+        )}
+
+        {/* SELECCIÓN DE VACACIONES */}
+
+        {viewMode === 'calendar' && (
+          <View style={styles.selectionCard}>
+
+            <View style={styles.selectionHeader}>
+              <Ionicons
+                name="calendar-outline"
+                size={23}
+                color={colors.primary}
+              />
+
+              <Text style={styles.selectionTitle}>
+                Seleccionar vacaciones
+              </Text>
+            </View>
+
+            <Text style={styles.selectionDescription}>
+              {selectionAnchor !== null
+                ? 'Selecciona el último día de vacaciones.'
+                : selectedRange
+                  ? 'Periodo seleccionado. Pulsa otro día para comenzar una nueva selección.'
+                  : 'Pulsa sobre un día libre para seleccionar la fecha inicial.'}
+            </Text>
+
+            {selectedRange && (
+              <View style={styles.selectionSummary}>
+                <Text style={styles.selectionRange}>
+                  {formatVacationRange(selectedRange)}
+                </Text>
+
+                <Text style={styles.selectionDuration}>
+                  {getVacationDurationDays(selectedRange)}
+                  {' '}
+                  {getVacationDurationDays(selectedRange) === 1
+                    ? 'día'
+                    : 'días'}
+                </Text>
+              </View>
+            )}
+
+            {selectedRange && (
+              <View style={styles.reasonContainer}>
+                <Text style={styles.reasonLabel}>
+                  MOTIVO (OPCIONAL)
+                </Text>
+
+                <TextInput
+                  style={styles.reasonInput}
+                  value={reason}
+                  onChangeText={(value) => {
+                    if (!isMutationLocked()) {
+                      setReason(value);
+                    }
+                  }}
+                  editable={!saving && deletingVacationId === null}
+                  placeholder="Ej. Vacaciones de verano"
+                  placeholderTextColor={colors.textMuted}
+                  maxLength={MAX_VACATION_REASON_LENGTH}
+                  multiline
+                  textAlignVertical="top"
+                  accessibilityLabel="Motivo de las vacaciones"
+                />
+
+                <Text style={styles.characterCount}>
+                  {reason.length}/{MAX_VACATION_REASON_LENGTH}
+                </Text>
+              </View>
+            )}
+
+            {selectedRange && (
+              <Pressable
+                style={[
+                  styles.confirmButton,
+                  !canConfirm &&
+                    styles.confirmButtonDisabled,
+                ]}
+                disabled={!canConfirm}
+                onPress={() =>
+                  void handleConfirmVacation()
+                }
+                accessibilityRole="button"
+                accessibilityState={{
+                  disabled: !canConfirm,
+                  busy: saving,
+                }}
+              >
+                {saving ? (
+                  <ActivityIndicator
+                    size="small"
+                    color={colors.white}
+                  />
+                ) : (
+                  <Ionicons
+                    name="checkmark-circle-outline"
+                    size={23}
+                    color={colors.white}
+                  />
+                )}
+
+                <Text style={styles.confirmButtonText}>
+                  {saving
+                    ? 'Guardando vacaciones...'
+                    : 'Confirmar vacaciones'}
+                </Text>
+              </Pressable>
+            )}
+
+            {!!saveSuccess && (
+              <View
+                style={styles.successCard}
+                accessibilityLiveRegion="polite"
+              >
+                <Ionicons
+                  name="checkmark-circle-outline"
+                  size={24}
+                  color={colors.secondary}
+                />
+
+                <Text style={styles.successText}>
+                  {saveSuccess}
+                </Text>
+              </View>
+            )}
+
+            {!!selectionError && (
+              <View
+                style={styles.selectionErrorCard}
+                accessibilityLiveRegion="polite"
+              >
+                <Ionicons
+                  name="alert-circle-outline"
+                  size={21}
+                  color={colors.error}
+                />
+
+                <Text style={styles.selectionErrorText}>
+                  {selectionError}
+                </Text>
+              </View>
+            )}
+
+            {(selectedRange || selectionError) && (
+              <Pressable
+                style={[
+                  styles.clearSelectionButton,
+                  saving && { opacity: 0.45 },
+                ]}
+                disabled={saving || deletingVacationId !== null}
+                onPress={clearSelection}
+                accessibilityRole="button"
+              >
+                <Ionicons
+                  name="close-circle-outline"
+                  size={20}
+                  color={colors.primary}
+                />
+
+                <Text style={styles.clearSelectionText}>
+                  Limpiar selección
+                </Text>
+              </Pressable>
+            )}
+
           </View>
         )}
 
@@ -799,6 +1389,28 @@ export default function CenterVacationsScreen() {
           </View>
         )}
 
+        {/* ERROR DE ELIMINACIÓN */}
+
+        {!!deleteError && (
+          <View
+            style={[
+              styles.selectionErrorCard,
+              { marginTop: 16 },
+            ]}
+            accessibilityLiveRegion="polite"
+          >
+            <Ionicons
+              name="alert-circle-outline"
+              size={21}
+              color={colors.error}
+            />
+
+            <Text style={styles.selectionErrorText}>
+              {deleteError}
+            </Text>
+          </View>
+        )}
+
         {/* VACACIONES */}
 
         {!loading && !error && (
@@ -833,44 +1445,26 @@ export default function CenterVacationsScreen() {
                 </Text>
               </View>
             ) : (
-              vacations.map((vacation) => {
-                const duration =
-                  getVacationDurationDays(vacation);
-
-                const status =
-                  getVacationStatus(vacation);
-
-                return (
-                  <View
-                    key={vacation.id}
-                    style={styles.vacationCard}
-                  >
-                    <View style={styles.statusBadge}>
-                      <Text style={styles.statusText}>
-                        {status === 'current'
-                          ? 'En curso'
-                          : status === 'upcoming'
-                            ? 'Programadas'
-                            : 'Finalizadas'}
-                      </Text>
-                    </View>
-
-                    <Text style={styles.vacationTitle}>
-                      {formatVacationRange(vacation)}
-                    </Text>
-
-                    <Text style={styles.duration}>
-                      {duration} {duration === 1 ? 'día' : 'días'}
-                    </Text>
-
-                    {vacation.reason.length > 0 && (
-                      <Text style={styles.reason}>
-                        {vacation.reason}
-                      </Text>
-                    )}
-                  </View>
-                );
-              })
+              vacations.map((vacation) => (
+                <VacationCard
+                  key={vacation.id}
+                  vacation={vacation}
+                  onEdit={() =>
+                    handleEditVacation(vacation)
+                  }
+                  onDelete={() =>
+                    confirmDeleteVacation(vacation)
+                  }
+                  deleting={
+                    deletingVacationId === vacation.id
+                  }
+                  disabled={
+                    isBusy ||
+                    !!error ||
+                    !!paginationError
+                  }
+                />
+              ))
             )}
 
             {!!paginationError && (
@@ -979,26 +1573,6 @@ const styles = StyleSheet.create({
     color: colors.secondary,
     marginTop: 6,
   },
-  addButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: colors.primary,
-    borderRadius: 14,
-    minHeight: 54,
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-    marginTop: 20,
-    gap: 10,
-  },
-  addButtonDisabled: {
-    opacity: 0.45,
-  },
-  addButtonText: {
-    fontFamily: 'PlusJakartaSans_700Bold',
-    fontSize: 14,
-    color: colors.white,
-  },
   filterContainer: {
     flexDirection: 'row',
     backgroundColor: colors.surfaceMuted,
@@ -1050,6 +1624,136 @@ const styles = StyleSheet.create({
     fontFamily: 'PlusJakartaSans_400Regular',
     fontSize: 12,
     color: colors.textSecondary,
+  },
+  selectionCard: {
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.surfaceBorder,
+    borderRadius: 18,
+    padding: 16,
+    marginTop: 18,
+    gap: 12,
+  },
+  selectionHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  selectionTitle: {
+    flex: 1,
+    fontFamily: 'PlusJakartaSans_700Bold',
+    fontSize: 15,
+    color: colors.text,
+  },
+  selectionDescription: {
+    fontFamily: 'PlusJakartaSans_400Regular',
+    fontSize: 13,
+    lineHeight: 20,
+    color: colors.textSecondary,
+  },
+  selectionSummary: {
+    backgroundColor: colors.primaryContainer,
+    borderRadius: 12,
+    padding: 14,
+    gap: 8,
+  },
+  selectionRange: {
+    fontFamily: 'PlusJakartaSans_700Bold',
+    fontSize: 14,
+    color: colors.text,
+  },
+  selectionDuration: {
+    fontFamily: 'PlusJakartaSans_600SemiBold',
+    fontSize: 13,
+    color: colors.secondary,
+  },
+  reasonContainer: {
+    gap: 8,
+    marginTop: 4,
+  },
+  reasonLabel: {
+    fontFamily: 'PlusJakartaSans_700Bold',
+    fontSize: 11,
+    letterSpacing: 0.8,
+    color: colors.textMuted,
+  },
+  reasonInput: {
+    backgroundColor: colors.surfaceMuted,
+    borderWidth: 1,
+    borderColor: colors.surfaceBorder,
+    borderRadius: 12,
+    padding: 14,
+    minHeight: 85,
+    fontFamily: 'PlusJakartaSans_400Regular',
+    fontSize: 14,
+    color: colors.text,
+  },
+  characterCount: {
+    fontFamily: 'PlusJakartaSans_400Regular',
+    fontSize: 11,
+    color: colors.textMuted,
+    textAlign: 'right',
+  },
+  confirmButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.primary,
+    borderRadius: 14,
+    minHeight: 54,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    gap: 10,
+  },
+  confirmButtonDisabled: {
+    opacity: 0.45,
+  },
+  confirmButtonText: {
+    fontFamily: 'PlusJakartaSans_700Bold',
+    fontSize: 14,
+    color: colors.white,
+  },
+  successCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: colors.secondaryContainer,
+    borderRadius: 12,
+    padding: 14,
+    gap: 10,
+  },
+  successText: {
+    flex: 1,
+    fontFamily: 'PlusJakartaSans_600SemiBold',
+    fontSize: 13,
+    lineHeight: 20,
+    color: colors.secondary,
+  },
+  selectionErrorCard: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    backgroundColor: colors.errorContainer,
+    borderRadius: 12,
+    padding: 12,
+    gap: 10,
+  },
+  selectionErrorText: {
+    flex: 1,
+    fontFamily: 'PlusJakartaSans_400Regular',
+    fontSize: 12,
+    lineHeight: 18,
+    color: colors.error,
+  },
+  clearSelectionButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: 44,
+    gap: 8,
+  },
+  clearSelectionText: {
+    fontFamily: 'PlusJakartaSans_600SemiBold',
+    fontSize: 13,
+    color: colors.primary,
   },
   statusBadge: {
     alignSelf: 'flex-start',
