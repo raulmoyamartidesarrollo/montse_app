@@ -17,6 +17,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { colors } from '../theme/colors';
 import AdminHomeScreen from '../screens/admin/AdminHomeScreen';
+import AdminAgendaScreen from '../screens/admin/AdminAgendaScreen';
 import AdminMoreNavigator from './AdminMoreNavigator';
 import AdminPatientsNavigator from './AdminPatientsNavigator';
 import AdminServicesNavigator from './AdminServicesNavigator';
@@ -50,9 +51,7 @@ const HomeScreen = () => (
   <PlaceholderScreen title="Inicio" />
 );
 
-const AgendaScreen = () => (
-  <PlaceholderScreen title="Agenda" />
-);
+
 
 
 
@@ -188,7 +187,7 @@ export default function AdminNavigator() {
 
       <Tab.Screen
         name="Agenda"
-        component={AgendaScreen}
+        component={AdminAgendaScreen}
       />
 
       <Tab.Screen

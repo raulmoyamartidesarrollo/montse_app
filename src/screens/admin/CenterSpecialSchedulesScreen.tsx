@@ -1,5 +1,6 @@
 import React, {
   useCallback,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -8,6 +9,7 @@ import React, {
 import {
   ActivityIndicator,
   Alert,
+  AppState,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -44,6 +46,11 @@ import {
 } from '../../types/centerSpecialSchedules';
 
 import {
+  DEFAULT_CENTER_SCHEDULE_PERMISSIONS,
+  type CenterSchedulePermissions,
+} from '../../types/centerSchedulePermissions';
+
+import {
   getCenterTodayISO,
   addDaysToDateISO,
   formatCenterDate,
@@ -57,6 +64,8 @@ import MonthlyCalendar, {
 } from '../../components/admin/schedules/MonthlyCalendar';
 
 import SpecialScheduleCard from '../../components/admin/schedules/SpecialScheduleCard';
+
+import useSchedulePermissionRefresh from '../../hooks/useSchedulePermissionRefresh';
 
 import type {
   AdminMoreStackParamList,
@@ -97,6 +106,22 @@ export default function CenterSpecialSchedulesScreen() {
   const [schedules, setSchedules] =
     useState<CenterSpecialSchedule[]>([]);
 
+  const [permissions, setPermissions] =
+    useState<CenterSchedulePermissions>(
+      DEFAULT_CENTER_SCHEDULE_PERMISSIONS
+    );
+
+  const [permissionsVerified, setPermissionsVerified] =
+    useState(false);
+
+  const permissionsRef =
+    useRef<CenterSchedulePermissions>(
+      DEFAULT_CENTER_SCHEDULE_PERMISSIONS
+    );
+
+  const permissionsVerifiedRef =
+    useRef(false);
+
   const [loading, setLoading] =
     useState(true);
 
@@ -133,9 +158,22 @@ export default function CenterSpecialSchedulesScreen() {
 
   const deleteAlertOpenRef = useRef(false);
 
+  const deleteAlertIdRef = useRef(0);
+
   const focusedRef = useRef(false);
 
   const requestIdRef = useRef(0);
+
+  const permissionEpoch =
+    requestIdRef.current;
+
+  const canWriteSchedules =
+    permissionsVerified &&
+    permissions.canWriteSchedules;
+
+  const canReadPrivateReasons =
+    permissionsVerified &&
+    permissions.canReadPrivateReasons;
 
   const isDeleting =
     deletingDateISO !== null;
@@ -145,6 +183,63 @@ export default function CenterSpecialSchedulesScreen() {
     refreshing ||
     loadingMore ||
     isDeleting;
+
+  // ==================================================
+  // INVALIDAR PERMISOS
+  // ==================================================
+
+  const invalidatePermissions = useCallback(() => {
+    requestIdRef.current += 1;
+
+    deleteAlertIdRef.current += 1;
+    deleteAlertOpenRef.current = false;
+
+    permissionsRef.current =
+      DEFAULT_CENTER_SCHEDULE_PERMISSIONS;
+
+    permissionsVerifiedRef.current = false;
+
+    setPermissions(
+      DEFAULT_CENTER_SCHEDULE_PERMISSIONS
+    );
+
+    setPermissionsVerified(false);
+
+    // Eliminar motivos privados del estado activo.
+
+    setSchedules((previous) =>
+      previous.map((schedule) => ({
+        ...schedule,
+        reason: 'Horario especial',
+      }))
+    );
+
+    // Invalidar también la paginación anterior.
+
+    cursorRef.current = null;
+    queryBoundsRef.current = null;
+
+    loadingRef.current = false;
+
+    setHasMore(false);
+    setRefreshing(false);
+    setLoadingMore(false);
+  }, []);
+
+  // ==================================================
+  // HORARIOS VISIBLES SEGÚN PERMISOS
+  // ==================================================
+
+  const visibleSchedules = useMemo(() => {
+    if (canReadPrivateReasons) {
+      return schedules;
+    }
+
+    return schedules.map((schedule) => ({
+      ...schedule,
+      reason: 'Horario especial',
+    }));
+  }, [schedules, canReadPrivateReasons]);
 
   // ==================================================
   // INDICADORES DEL CALENDARIO
@@ -159,7 +254,7 @@ export default function CenterSpecialSchedulesScreen() {
       return marks;
     }
 
-    for (const schedule of schedules) {
+    for (const schedule of visibleSchedules) {
       marks[schedule.dateISO] = {
         status: schedule.closed
           ? 'closed'
@@ -170,7 +265,7 @@ export default function CenterSpecialSchedulesScreen() {
     }
 
     return marks;
-  }, [schedules, viewMode]);
+  }, [visibleSchedules, viewMode]);
 
   // ==================================================
   // RECUPERAR HORARIOS ESPECIALES
@@ -190,6 +285,7 @@ export default function CenterSpecialSchedulesScreen() {
         mode === 'more' &&
         (
           viewMode !== 'list' ||
+          !permissionsVerifiedRef.current ||
           !cursorRef.current ||
           !queryBoundsRef.current
         )
@@ -197,7 +293,15 @@ export default function CenterSpecialSchedulesScreen() {
         return;
       }
 
+      if (mode !== 'more') {
+        invalidatePermissions();
+      }
+
       const requestId = ++requestIdRef.current;
+
+      const previousPermissions = {
+        ...permissionsRef.current,
+      };
 
       loadingRef.current = true;
 
@@ -273,6 +377,26 @@ export default function CenterSpecialSchedulesScreen() {
         }
 
         if (mode === 'more') {
+          const permissionsChanged =
+            previousPermissions.canWriteSchedules !==
+              result.permissions.canWriteSchedules ||
+            previousPermissions.canReadPrivateReasons !==
+              result.permissions.canReadPrivateReasons;
+
+          if (permissionsChanged) {
+            // No mezclar páginas obtenidas con
+            // diferentes permisos de acceso.
+
+            invalidatePermissions();
+
+            setSchedules([]);
+            setLoading(true);
+
+            await loadSchedules('initial');
+
+            return;
+          }
+
           setSchedules((previous) => {
             const merged = new Map(
               previous.map((schedule) => [
@@ -288,15 +412,36 @@ export default function CenterSpecialSchedulesScreen() {
               );
             }
 
-            return Array.from(merged.values()).sort(
-              (a, b) =>
-                a.dateISO.localeCompare(b.dateISO)
-            );
+            return Array.from(merged.values())
+              .map((schedule) => ({
+                ...schedule,
+
+                reason:
+                  result.permissions.canReadPrivateReasons
+                    ? schedule.reason
+                    : 'Horario especial',
+              }))
+              .sort(
+                (a, b) =>
+                  a.dateISO.localeCompare(b.dateISO)
+              );
           });
 
         } else {
           setSchedules(result.specialSchedules);
         }
+
+        permissionsRef.current = {
+          ...result.permissions,
+        };
+
+        permissionsVerifiedRef.current = true;
+
+        setPermissions({
+          ...result.permissions,
+        });
+
+        setPermissionsVerified(true);
 
         queryBoundsRef.current = bounds;
 
@@ -318,6 +463,18 @@ export default function CenterSpecialSchedulesScreen() {
           err
         );
 
+        if (mode === 'more') {
+          invalidatePermissions();
+
+          setLoading(false);
+
+          setError(
+            'No se han podido verificar los permisos al cargar más horarios. Actualiza el listado para continuar.'
+          );
+
+          return;
+        }
+
         if (mode === 'initial') {
           setError(
             'No se han podido recuperar los horarios especiales.'
@@ -325,9 +482,7 @@ export default function CenterSpecialSchedulesScreen() {
 
         } else {
           setPaginationError(
-            mode === 'more'
-              ? 'No se han podido cargar más horarios. Vuelve a intentarlo.'
-              : 'No se han podido actualizar los horarios. Desliza hacia abajo para reintentar.'
+            'No se han podido actualizar los horarios. Desliza hacia abajo para reintentar.'
           );
         }
 
@@ -341,7 +496,12 @@ export default function CenterSpecialSchedulesScreen() {
         }
       }
     },
-    [filter, viewMode, monthISO]
+    [
+      filter,
+      viewMode,
+      monthISO,
+      invalidatePermissions,
+    ]
   );
 
   // ==================================================
@@ -354,25 +514,53 @@ export default function CenterSpecialSchedulesScreen() {
 
       setDeleteError(null);
 
-      void loadSchedules();
-
       return () => {
         focusedRef.current = false;
 
         deleteAlertOpenRef.current = false;
 
-        loadingRef.current = false;
-
-        requestIdRef.current += 1;
+        invalidatePermissions();
       };
-    }, [loadSchedules])
+    }, [invalidatePermissions])
   );
+
+  // ==================================================
+  // VERIFICAR PERMISOS AL RECUPERAR EL FOCO
+  // ==================================================
+
+  useSchedulePermissionRefresh({
+    onRefresh: () => {
+      if (!deletingRef.current) {
+        return loadSchedules('initial');
+      }
+    },
+    onInvalidate: invalidatePermissions,
+    enabled: !isDeleting,
+  });
+
+  // ==================================================
+  // ACTUALIZAR AL CAMBIAR LOS FILTROS
+  // ==================================================
+
+  useEffect(() => {
+    if (
+      focusedRef.current &&
+      navigation.isFocused() &&
+      !deletingRef.current &&
+      !loadingRef.current &&
+      !permissionsVerifiedRef.current
+    ) {
+      void loadSchedules('initial');
+    }
+  }, [loadSchedules, navigation]);
 
   // ==================================================
   // INVALIDAR CONSULTAS ANTERIORES
   // ==================================================
 
   function resetScheduleQuery() {
+    invalidatePermissions();
+
     setDeleteError(null);
     setPaginationError(null);
 
@@ -475,6 +663,10 @@ export default function CenterSpecialSchedulesScreen() {
   ) {
     if (
       viewMode !== 'calendar' ||
+      permissionEpoch !== requestIdRef.current ||
+      AppState.currentState !== 'active' ||
+      !permissionsVerifiedRef.current ||
+      !permissionsRef.current.canWriteSchedules ||
       !isValidDateISO(dateISO) ||
       getMonthStartISO(dateISO) !== monthISO ||
       isBusy ||
@@ -489,7 +681,7 @@ export default function CenterSpecialSchedulesScreen() {
     }
 
     const existingSchedule =
-      schedules.find(
+      visibleSchedules.find(
         (schedule) =>
           schedule.dateISO === dateISO
       );
@@ -498,7 +690,8 @@ export default function CenterSpecialSchedulesScreen() {
       navigation.navigate(
         'CenterSpecialScheduleForm',
         {
-          schedule: existingSchedule,
+          mode: 'edit',
+          dateISO: existingSchedule.dateISO,
         }
       );
 
@@ -508,6 +701,7 @@ export default function CenterSpecialSchedulesScreen() {
     navigation.navigate(
       'CenterSpecialScheduleForm',
       {
+        mode: 'create',
         dateISO,
       }
     );
@@ -542,6 +736,7 @@ export default function CenterSpecialSchedulesScreen() {
     if (
       viewMode !== 'list' ||
       !hasMore ||
+      !permissionsVerifiedRef.current ||
       loadingRef.current ||
       deletingRef.current ||
       deleteAlertOpenRef.current ||
@@ -557,18 +752,38 @@ export default function CenterSpecialSchedulesScreen() {
   // ELIMINAR HORARIO ESPECIAL
   // ==================================================
 
+  function canDeleteSchedule(
+    expectedEpoch: number
+  ): boolean {
+    return (
+      expectedEpoch === requestIdRef.current &&
+      permissionsVerifiedRef.current &&
+      permissionsRef.current.canWriteSchedules &&
+      !deletingRef.current &&
+      !loadingRef.current &&
+      focusedRef.current &&
+      navigation.isFocused() &&
+      AppState.currentState === 'active'
+    );
+  }
+
   async function handleDeleteSchedule(
-    dateISO: string
+    dateISO: string,
+    expectedEpoch: number
   ) {
     if (
-      deletingRef.current ||
-      loadingRef.current ||
-      !navigation.isFocused()
+      !isValidDateISO(dateISO) ||
+      !canDeleteSchedule(expectedEpoch)
     ) {
       return;
     }
 
     deletingRef.current = true;
+
+    // Bloquear nuevas operaciones y retirar
+    // los motivos privados durante la eliminación.
+
+    invalidatePermissions();
 
     setDeletingDateISO(dateISO);
     setDeleteError(null);
@@ -577,8 +792,6 @@ export default function CenterSpecialSchedulesScreen() {
       await deleteCenterSpecialSchedule({
         dateISO,
       });
-
-      // Retirar el horario eliminado del listado local.
 
       setSchedules((previous) =>
         previous.filter(
@@ -601,8 +814,6 @@ export default function CenterSpecialSchedulesScreen() {
           : '';
 
       if (code === 'functions/not-found') {
-        // El horario ya no existe en Firebase.
-
         setSchedules((previous) =>
           previous.filter(
             (schedule) =>
@@ -621,22 +832,13 @@ export default function CenterSpecialSchedulesScreen() {
       }
 
     } finally {
-      try {
-        // Consultar Firebase nuevamente si la pantalla
-        // continúa activa.
+      deletingRef.current = false;
 
-        if (
-          focusedRef.current &&
-          navigation.isFocused()
-        ) {
-          await loadSchedules();
-        }
+      setDeletingDateISO(null);
 
-      } finally {
-        deletingRef.current = false;
-
-        setDeletingDateISO(null);
-      }
+      // El hook volverá a verificar los permisos
+      // cuando termine la eliminación y la pantalla
+      // esté activa.
     }
   }
 
@@ -645,22 +847,39 @@ export default function CenterSpecialSchedulesScreen() {
   // ==================================================
 
   function confirmDeleteSchedule(
-    schedule: CenterSpecialSchedule
+    dateISO: string
   ) {
     if (
-      deletingRef.current ||
-      loadingRef.current ||
-      deleteAlertOpenRef.current ||
-      !navigation.isFocused()
+      !isValidDateISO(dateISO) ||
+      !canDeleteSchedule(permissionEpoch) ||
+      deleteAlertOpenRef.current
     ) {
       return;
     }
 
-    const fullDate = formatCenterDate(
-      schedule.dateISO
-    );
+    const expectedEpoch =
+      permissionEpoch;
+
+    const alertId =
+      ++deleteAlertIdRef.current;
+
+    const fullDate =
+      formatCenterDate(dateISO);
 
     deleteAlertOpenRef.current = true;
+
+    function closeConfirmation(): boolean {
+      if (
+        alertId !== deleteAlertIdRef.current ||
+        !deleteAlertOpenRef.current
+      ) {
+        return false;
+      }
+
+      deleteAlertOpenRef.current = false;
+
+      return true;
+    }
 
     Alert.alert(
       'Eliminar horario especial',
@@ -670,27 +889,34 @@ export default function CenterSpecialSchedulesScreen() {
           text: 'Cancelar',
           style: 'cancel',
           onPress: () => {
-            deleteAlertOpenRef.current = false;
+            closeConfirmation();
           },
         },
         {
           text: 'Eliminar',
           style: 'destructive',
           onPress: () => {
-            deleteAlertOpenRef.current = false;
-
-            if (navigation.isFocused()) {
-              void handleDeleteSchedule(
-                schedule.dateISO
-              );
+            if (!closeConfirmation()) {
+              return;
             }
+
+            if (
+              !canDeleteSchedule(expectedEpoch)
+            ) {
+              return;
+            }
+
+            void handleDeleteSchedule(
+              dateISO,
+              expectedEpoch
+            );
           },
         },
       ],
       {
         cancelable: true,
         onDismiss: () => {
-          deleteAlertOpenRef.current = false;
+          closeConfirmation();
         },
       }
     );
@@ -772,11 +998,44 @@ export default function CenterSpecialSchedulesScreen() {
             </Text>
 
             <Text style={styles.infoDescription}>
-              Configura horarios diferentes al habitual
-              o cierres excepcionales para días concretos.
+              {canWriteSchedules
+                ? 'Configura horarios diferentes al habitual o cierres excepcionales para días concretos.'
+                : 'Consulta los horarios especiales y los cierres excepcionales del centro.'}
             </Text>
           </View>
         </View>
+
+        {/* PERMISOS DE CONSULTA */}
+
+        {!permissionsVerified && !loading && !error && (
+          <View style={styles.permissionNotice}>
+            <Ionicons
+              name="shield-outline"
+              size={22}
+              color={colors.primary}
+            />
+
+            <Text style={styles.permissionNoticeText}>
+              Los permisos no están verificados.
+              Actualiza los horarios para continuar.
+            </Text>
+          </View>
+        )}
+
+        {permissionsVerified && !canWriteSchedules && (
+          <View style={styles.permissionNotice}>
+            <Ionicons
+              name="lock-closed-outline"
+              size={22}
+              color={colors.primary}
+            />
+
+            <Text style={styles.permissionNoticeText}>
+              Modo solo lectura. Puedes consultar los
+              horarios especiales, pero no modificarlos.
+            </Text>
+          </View>
+        )}
 
         {/* SELECTOR DE VISTAS */}
 
@@ -868,6 +1127,7 @@ export default function CenterSpecialSchedulesScreen() {
               onDayPress={handleCalendarDayPress}
               disabled={isDeleting}
               daysDisabled={
+                !canWriteSchedules ||
                 isBusy ||
                 !!error ||
                 !!paginationError
@@ -910,8 +1170,9 @@ export default function CenterSpecialSchedulesScreen() {
               />
 
               <Text style={styles.calendarHintText}>
-                Pulsa sobre un día para configurar
-                o editar su horario especial.
+                {canWriteSchedules
+                  ? 'Pulsa sobre un día para configurar o editar su horario especial.'
+                  : 'Consulta los horarios especiales y cierres señalados en el calendario.'}
               </Text>
             </View>
           </View>
@@ -922,19 +1183,29 @@ export default function CenterSpecialSchedulesScreen() {
         {viewMode === 'list' && (
           <>
 
+        {canWriteSchedules && (
         <Pressable
           style={[
             styles.addButton,
-            isDeleting && styles.disabledButton,
+            isBusy && styles.disabledButton,
           ]}
-          disabled={isDeleting}
+          disabled={isBusy}
           onPress={() => {
             if (
+              permissionEpoch === requestIdRef.current &&
+              AppState.currentState === 'active' &&
+              permissionsVerifiedRef.current &&
+              permissionsRef.current.canWriteSchedules &&
+              !loadingRef.current &&
               !deletingRef.current &&
-              !deleteAlertOpenRef.current
+              !deleteAlertOpenRef.current &&
+              navigation.isFocused()
             ) {
               navigation.navigate(
-                'CenterSpecialScheduleForm'
+                'CenterSpecialScheduleForm',
+                {
+                  mode: 'create',
+                }
               );
             }
           }}
@@ -951,6 +1222,7 @@ export default function CenterSpecialSchedulesScreen() {
             Añadir horario especial
           </Text>
         </Pressable>
+        )}
 
         {/* FILTROS */}
 
@@ -1142,14 +1414,16 @@ export default function CenterSpecialSchedulesScreen() {
 
                 <Text style={styles.emptyDescription}>
                   {viewMode === 'calendar'
-                    ? 'Pulsa sobre cualquier día del mes para configurar un horario especial o un cierre excepcional.'
+                    ? canWriteSchedules
+                      ? 'Pulsa sobre cualquier día del mes para configurar un horario especial o un cierre excepcional.'
+                      : 'No hay horarios especiales ni cierres excepcionales registrados para este mes.'
                     : filter === 'upcoming'
                       ? 'No tienes horarios especiales configurados para próximas fechas.'
                       : 'Todavía no tienes horarios especiales correspondientes a fechas anteriores.'}
                 </Text>
               </View>
             ) : (
-              schedules.map((schedule) => (
+              visibleSchedules.map((schedule) => (
                 <SpecialScheduleCard
                   key={schedule.dateISO}
                   schedule={schedule}
@@ -1158,24 +1432,37 @@ export default function CenterSpecialSchedulesScreen() {
                     deletingDateISO ===
                       schedule.dateISO
                   }
-                  onEdit={() => {
-                    if (
-                      !deletingRef.current &&
-                      !loadingRef.current &&
-                      !deleteAlertOpenRef.current
-                    ) {
-                      navigation.navigate(
-                        'CenterSpecialScheduleForm',
-                        {
-                          schedule,
+                  onEdit={
+                    canWriteSchedules
+                      ? () => {
+                          if (
+                            permissionEpoch === requestIdRef.current &&
+                            AppState.currentState === 'active' &&
+                            permissionsVerifiedRef.current &&
+                            permissionsRef.current.canWriteSchedules &&
+                            !deletingRef.current &&
+                            !loadingRef.current &&
+                            !deleteAlertOpenRef.current &&
+                            navigation.isFocused()
+                          ) {
+                            navigation.navigate(
+                              'CenterSpecialScheduleForm',
+                              {
+                                mode: 'edit',
+                                dateISO: schedule.dateISO,
+                              }
+                            );
+                          }
                         }
-                      );
-                    }
-                  }}
-                  onDelete={() =>
-                    confirmDeleteSchedule(
-                      schedule
-                    )
+                      : undefined
+                  }
+                  onDelete={
+                    canWriteSchedules
+                      ? () =>
+                          confirmDeleteSchedule(
+                            schedule.dateISO
+                          )
+                      : undefined
                   }
                 />
               ))
@@ -1198,7 +1485,9 @@ export default function CenterSpecialSchedulesScreen() {
               </View>
             )}
 
-            {viewMode === 'list' && hasMore && (
+            {viewMode === 'list' &&
+              permissionsVerified &&
+              hasMore && (
               <Pressable
                 style={[
                   styles.loadMoreButton,
@@ -1323,6 +1612,26 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
     lineHeight: 19,
     marginTop: 5,
+  },
+
+  permissionNotice: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: colors.surfaceMuted,
+    borderWidth: 1,
+    borderColor: colors.surfaceBorder,
+    borderRadius: 12,
+    padding: 14,
+    marginTop: 16,
+  },
+
+  permissionNoticeText: {
+    flex: 1,
+    fontFamily: 'PlusJakartaSans_400Regular',
+    fontSize: 12,
+    lineHeight: 19,
+    color: colors.textSecondary,
   },
 
   addButton: {

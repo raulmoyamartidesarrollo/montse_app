@@ -31,6 +31,7 @@ type DailyScheduleEditorProps = {
   onChange: (schedule: DailySchedule) => void;
   onCopy?: () => void;
   disabled?: boolean;
+  readOnly?: boolean;
   dayError?: string | null;
   periodErrors?: Record<number, string>;
 };
@@ -172,6 +173,7 @@ export default function DailyScheduleEditor({
   onChange,
   onCopy,
   disabled = false,
+  readOnly = false,
   dayError = null,
   periodErrors = {},
 }: DailyScheduleEditorProps) {
@@ -189,6 +191,7 @@ export default function DailyScheduleEditor({
       : null;
 
   const canAddPeriod =
+    !readOnly &&
     !disabled &&
     isOpen &&
     periods.length < MAX_DAILY_PERIODS &&
@@ -199,7 +202,7 @@ export default function DailyScheduleEditor({
   // ==================================================
 
   const handleToggle = (open: boolean) => {
-    if (disabled) {
+    if (readOnly || disabled) {
       return;
     }
 
@@ -228,7 +231,7 @@ export default function DailyScheduleEditor({
     index: number,
     updatedPeriod: TimePeriod
   ) => {
-    if (disabled || !isOpen) {
+    if (readOnly || disabled || !isOpen) {
       return;
     }
 
@@ -269,6 +272,7 @@ export default function DailyScheduleEditor({
     index: number
   ) => {
     if (
+      readOnly ||
       disabled ||
       !isOpen ||
       periods.length <= 1
@@ -349,19 +353,21 @@ export default function DailyScheduleEditor({
             {isOpen ? 'Abierto' : 'Cerrado'}
           </Text>
 
-          <Switch
-            value={isOpen}
-            onValueChange={handleToggle}
-            disabled={disabled}
-            trackColor={{
-              false: colors.surfaceBorder,
-              true: colors.primary,
-            }}
-            thumbColor={colors.white}
-            accessibilityLabel={
-              `Apertura: ${title}`
-            }
-          />
+          {!readOnly && (
+            <Switch
+              value={isOpen}
+              onValueChange={handleToggle}
+              disabled={disabled}
+              trackColor={{
+                false: colors.surfaceBorder,
+                true: colors.primary,
+              }}
+              thumbColor={colors.white}
+              accessibilityLabel={
+                `Apertura: ${title}`
+              }
+            />
+          )}
         </View>
       </View>
 
@@ -373,6 +379,28 @@ export default function DailyScheduleEditor({
 
           <View style={styles.periodsContainer}>
             {periods.map((period, index) => (
+              readOnly ? (
+                <View
+                  key={index}
+                  style={styles.readOnlyPeriod}
+                  accessible
+                  accessibilityLabel={
+                    `Tramo ${index + 1}: de ${period.start} a ${period.end}`
+                  }
+                >
+                  <Ionicons
+                    name="time-outline"
+                    size={20}
+                    color={colors.primary}
+                  />
+
+                  <Text style={styles.readOnlyPeriodText}>
+                    {period.start}
+                    {' — '}
+                    {period.end}
+                  </Text>
+                </View>
+              ) : (
               <TimePeriodRow
                 key={index}
                 index={index}
@@ -390,12 +418,13 @@ export default function DailyScheduleEditor({
                 disabled={disabled}
                 error={periodErrors[index] ?? null}
               />
+              )
             ))}
           </View>
 
           {/* AÑADIR TRAMO */}
 
-          {periods.length < MAX_DAILY_PERIODS && (
+          {!readOnly && periods.length < MAX_DAILY_PERIODS && (
             <Pressable
               style={[
                 styles.addButton,
@@ -419,7 +448,7 @@ export default function DailyScheduleEditor({
             </Pressable>
           )}
 
-          {periods.length >= MAX_DAILY_PERIODS && (
+          {!readOnly && periods.length >= MAX_DAILY_PERIODS && (
             <Text style={styles.limitText}>
               Máximo de {MAX_DAILY_PERIODS}
               {' '}tramos diarios alcanzado.
@@ -428,7 +457,7 @@ export default function DailyScheduleEditor({
 
           {/* COPIAR HORARIO */}
 
-          {onCopy && (
+          {!readOnly && onCopy && (
             <>
               <View style={styles.separator} />
 
@@ -545,6 +574,24 @@ const styles = StyleSheet.create({
 
   periodsContainer: {
     gap: 12,
+  },
+
+  readOnlyPeriod: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    backgroundColor: colors.surfaceMuted,
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 13,
+  },
+
+  readOnlyPeriodText: {
+    flex: 1,
+    fontFamily: 'PlusJakartaSans_600SemiBold',
+    fontSize: 14,
+    color: colors.text,
+    fontVariant: ['tabular-nums'],
   },
 
   addButton: {

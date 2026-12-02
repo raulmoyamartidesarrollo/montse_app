@@ -1,3 +1,7 @@
+import type {
+  CenterSchedulePermissions,
+} from './centerSchedulePermissions';
+
 // ==================================================
 // DÍAS DE LA SEMANA
 // ==================================================
@@ -66,6 +70,7 @@ export type WeeklySchedule = Record<
 export interface CenterSchedule {
   timezone: string;
   weeklyConfigured: boolean;
+  weeklyRevision: number;
   weekly: WeeklySchedule;
   updatedAt: string | null;
 }
@@ -76,6 +81,7 @@ export interface CenterSchedule {
 
 export interface UpdateCenterWeeklyScheduleInput {
   weekly: WeeklySchedule;
+  expectedRevision: number;
 }
 
 // ==================================================
@@ -84,11 +90,18 @@ export interface UpdateCenterWeeklyScheduleInput {
 
 export interface GetCenterScheduleResponse {
   success: boolean;
+  permissions: CenterSchedulePermissions;
   schedule: CenterSchedule;
+}
+
+export interface CenterScheduleWithPermissions
+  extends CenterSchedule {
+  permissions: CenterSchedulePermissions;
 }
 
 export interface UpdateCenterWeeklyScheduleResponse {
   success: boolean;
+  weeklyRevision: number;
 }
 
 // ==================================================

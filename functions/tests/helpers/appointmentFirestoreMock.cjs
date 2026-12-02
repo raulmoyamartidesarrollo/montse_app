@@ -1,0 +1,783 @@
+const assert = require('node:assert/strict');
+
+const {
+  FieldPath,
+  FieldValue,
+  Timestamp,
+} = require('firebase-admin/firestore');
+
+const {
+  createAppointments,
+} = require('../../lib/appointments/appointmentCreation.js');
+
+const {
+  createEmptyWeeklySchedule,
+} = require('../../lib/schedules/weeklySchedule.js');
+
+const {
+  previewAppointmentSeries,
+} = require('../../lib/appointments/appointmentSeries.js');
+
+const {
+  resolveAppointmentManagementRole,
+} = require('../../lib/appointments/appointmentAccess.js');
+
+const CENTER_ID = 'montse-main';
+const CENTER_PATH = `centers/${CENTER_ID}`;
+
+const OWNER_UID = 'owner-test';
+const DEVELOPER_UID = 'developer-test';
+
+const NOW = new Date('2026-12-01T07:00:00Z');
+
+const BASE_INPUT = {
+  clientId: 'patient-test',
+  serviceId: 'service-test',
+  dateISO: '2026-12-07',
+  startTime: '09:00',
+  notes: 'Sesión de fisioterapia',
+  requestId: 'request-test-001',
+  allowPartial: false,
+  acceptedDates: ['2026-12-07'],
+};
+
+const INVALID = {
+  code: 'invalid-argument',
+};
+
+const PRECONDITION = {
+  code: 'failed-precondition',
+};
+
+const DENIED = {
+  code: 'permission-denied',
+};
+
+const SERIES_DATES = [
+  '2026-12-07',
+  '2026-12-14',
+  '2026-12-21',
+];
+
+const SERIES_INPUT = {
+  recurrence: {
+    intervalWeeks: 1,
+    end: {
+      type: 'count',
+      count: 3,
+    },
+  },
+  acceptedDates: SERIES_DATES,
+};
+
+// ==================================================
+// DATOS DE PRUEBA
+// ==================================================
+
+function createWeeklySchedule() {
+
+  const weekly = createEmptyWeeklySchedule();
+
+  for (const day of [
+    'monday',
+    'tuesday',
+    'wednesday',
+    'thursday',
+    'friday',
+  ]) {
+
+    weekly[day] = {
+      closed: false,
+      periods: [
+        { start: '09:00', end: '14:00' },
+        { start: '16:00', end: '20:00' },
+      ],
+    };
+  }
+
+  return weekly;
+}
+
+function createClient(overrides = {}) {
+  return {
+    name: 'Paciente',
+    surname: 'Prueba',
+    status: 'active',
+    isTest: true,
+    deleted: false,
+    ...overrides,
+  };
+}
+
+function createService(overrides = {}) {
+  return {
+    name: 'Fisioterapia',
+    active: true,
+    deleted: false,
+    priceCents: 5000,
+    durationMinutes: 60,
+    ...overrides,
+  };
+}
+
+function createExistingAppointment(overrides = {}) {
+  return {
+    dateISO: BASE_INPUT.dateISO,
+    startTime: '09:00',
+    endTime: '10:00',
+    status: 'confirmed',
+    deleted: false,
+    ...overrides,
+  };
+}
+
+// ==================================================
+// FIRESTORE SIMULADO
+// ==================================================
+
+function createFirestoreMock(options = {}) {
+
+  const documents = new Map();
+
+  let nextId = 0;
+
+  const uid = options.uid ?? OWNER_UID;
+
+  function put(path, data) {
+    documents.set(path, data);
+  }
+
+  function get(path) {
+    return documents.get(path);
+  }
+
+  function remove(path) {
+    documents.delete(path);
+  }
+
+  function list(collectionName) {
+
+    const prefix =
+      `${CENTER_PATH}/${collectionName}/`;
+
+    return [...documents.entries()]
+      .filter(([path]) => {
+
+        if (!path.startsWith(prefix)) {
+          return false;
+        }
+
+        return !path
+          .slice(prefix.length)
+          .includes('/');
+      })
+      .map(([path, data]) => ({
+        path,
+        id: path.slice(prefix.length),
+        data,
+      }));
+  }
+
+  put(CENTER_PATH, {
+    ownerActivated: true,
+    ownerUid: OWNER_UID,
+
+    schedule: {
+      weeklyConfigured: true,
+      weekly: createWeeklySchedule(),
+    },
+
+    ...options.center,
+  });
+
+  put(`users/${uid}`, {
+    centerId: CENTER_ID,
+
+    roles: uid === DEVELOPER_UID
+      ? ['developer']
+      : ['owner'],
+
+    ...options.user,
+  });
+
+  if (!options.clientMissing) {
+
+    put(
+      `${CENTER_PATH}/clients/${BASE_INPUT.clientId}`,
+      createClient(options.client)
+    );
+  }
+
+  if (!options.serviceMissing) {
+
+    put(
+      `${CENTER_PATH}/services/${BASE_INPUT.serviceId}`,
+      createService(options.service)
+    );
+  }
+
+  if (options.lockRevision !== undefined) {
+
+    put(
+      `${CENTER_PATH}/scheduleLocks/availability`,
+      {
+        revision: options.lockRevision,
+      }
+    );
+  }
+
+  for (const [collectionName, entries] of
+    Object.entries(options.collections ?? {})
+  ) {
+
+    for (const [id, data] of Object.entries(entries)) {
+
+      put(
+        `${CENTER_PATH}/${collectionName}/${id}`,
+        data
+      );
+    }
+  }
+
+  function normalizeField(field) {
+
+    if (
+      field instanceof FieldPath &&
+      field.isEqual(FieldPath.documentId())
+    ) {
+      return '__name__';
+    }
+
+    return field;
+  }
+
+  function createSnapshot(path, data) {
+
+    return {
+      id: path.split('/').pop(),
+      exists: data !== undefined,
+      ref: { path },
+      data: () => data,
+    };
+  }
+
+  function createQuery(name) {
+
+    return {
+
+      kind: 'query',
+      name,
+      filters: [],
+      orders: [],
+      projection: null,
+      limitCount: null,
+
+      doc(id) {
+
+        const documentId =
+          id ?? `generated-${++nextId}`;
+
+        return {
+          kind: 'document',
+          id: documentId,
+          path:
+            `${CENTER_PATH}/${name}/${documentId}`,
+        };
+      },
+
+      where(field, operator, value) {
+
+        this.filters.push([
+          normalizeField(field),
+          operator,
+          value,
+        ]);
+
+        return this;
+      },
+
+      orderBy(field, direction) {
+
+        this.orders.push([
+          normalizeField(field),
+          direction,
+        ]);
+
+        return this;
+      },
+
+      limit(count) {
+
+        assert.ok(
+          Number.isSafeInteger(count) &&
+          count > 0,
+          'Límite de consulta no válido'
+        );
+
+        this.limitCount = count;
+
+        return this;
+      },
+
+      select(...fields) {
+
+        this.projection = fields;
+
+        return this;
+      },
+    };
+  }
+
+  function getField(document, field) {
+
+    return field === '__name__'
+      ? document.id
+      : document.data?.[field];
+  }
+
+  function applyQuery(query) {
+
+    let entries = list(query.name);
+
+    entries = entries.filter((document) =>
+      query.filters.every(
+        ([field, operator, expected]) => {
+
+          const actual =
+            getField(document, field);
+
+          if (actual === undefined) {
+            return false;
+          }
+
+          if (operator === '>=') {
+            return actual >= expected;
+          }
+
+          if (operator === '<=') {
+            return actual <= expected;
+          }
+
+          if (operator === '==') {
+            return actual === expected;
+          }
+
+          throw new Error(
+            `Operador no simulado: ${operator}`
+          );
+        }
+      )
+    );
+
+    entries = entries.filter((document) =>
+      query.orders.every(([field]) =>
+        getField(document, field) !== undefined
+      )
+    );
+
+    entries.sort((first, second) => {
+
+      for (const [field, direction] of query.orders) {
+
+        const a = getField(first, field);
+        const b = getField(second, field);
+
+        const comparison =
+          a < b ? -1 : a > b ? 1 : 0;
+
+        if (comparison !== 0) {
+
+          return direction === 'desc'
+            ? -comparison
+            : comparison;
+        }
+      }
+
+      return 0;
+    });
+
+    if (query.limitCount !== null) {
+
+      entries = entries.slice(
+        0,
+        query.limitCount
+      );
+    }
+
+    const docs = entries.map((entry) => {
+
+      let data = entry.data;
+
+      if (query.projection !== null) {
+
+        data = Object.fromEntries(
+          query.projection
+            .filter((field) =>
+              Object.prototype.hasOwnProperty.call(
+                entry.data,
+                field
+              )
+            )
+            .map((field) => [
+              field,
+              entry.data[field],
+            ])
+        );
+      }
+
+      return createSnapshot(
+        entry.path,
+        data
+      );
+    });
+
+    return {
+      docs,
+      size: docs.length,
+      empty: docs.length === 0,
+    };
+  }
+
+  const centerRef = {
+
+    kind: 'document',
+    id: CENTER_ID,
+    path: CENTER_PATH,
+
+    collection(name) {
+      return createQuery(name);
+    },
+  };
+
+  const userRef = {
+    kind: 'document',
+    id: uid,
+    path: `users/${uid}`,
+  };
+
+  const transactions = [];
+
+  // ------------------------------------------------
+  // TRANSACCIÓN SIMULADA
+  // ------------------------------------------------
+
+  function createTransaction() {
+
+    const reads = [];
+    const writes = [];
+
+    const transaction = {
+
+      reads,
+      writes,
+
+      async get(reference) {
+
+        assert.equal(
+          writes.length,
+          0,
+          'No se permiten lecturas después de escrituras'
+        );
+
+        reads.push(
+          reference.path ?? reference.name
+        );
+
+        if (reference.kind === 'query') {
+          return applyQuery(reference);
+        }
+
+        return createSnapshot(
+          reference.path,
+          documents.get(reference.path)
+        );
+      },
+
+      create(ref, data) {
+
+        writes.push({
+          type: 'create',
+          ref,
+          data,
+        });
+
+        return this;
+      },
+
+      set(ref, data, options) {
+
+        writes.push({
+          type: 'set',
+          ref,
+          data,
+          options,
+        });
+
+        return this;
+      },
+
+      update(ref, data) {
+
+        writes.push({
+          type: 'update',
+          ref,
+          data,
+        });
+
+        return this;
+      },
+
+      delete() {
+        assert.fail('Eliminación inesperada');
+      },
+
+      commit() {
+
+        const pending = new Map(documents);
+
+        for (const write of writes) {
+
+          const path = write.ref.path;
+
+          if (write.type === 'create') {
+
+            assert.equal(
+              pending.has(path),
+              false,
+              `Documento duplicado: ${path}`
+            );
+
+            pending.set(path, write.data);
+
+          } else if (write.type === 'update') {
+
+            assert.ok(
+              pending.has(path),
+              `Documento inexistente: ${path}`
+            );
+
+            pending.set(path, {
+              ...pending.get(path),
+              ...write.data,
+            });
+
+          } else if (write.type === 'set') {
+
+            pending.set(
+              path,
+
+              write.options?.merge
+                ? {
+                    ...pending.get(path),
+                    ...write.data,
+                  }
+                : write.data
+            );
+          }
+        }
+
+        const commitTimestamp = Timestamp.now();
+
+        function resolveServerTimestamps(data) {
+
+          return Object.fromEntries(
+            Object.entries(data).map(([key, value]) => [
+
+              key,
+
+              value instanceof FieldValue &&
+              value.isEqual(FieldValue.serverTimestamp())
+                ? commitTimestamp
+                : value,
+
+            ])
+          );
+        }
+
+        documents.clear();
+
+        for (const [path, data] of pending) {
+          documents.set(
+            path,
+            resolveServerTimestamps(data)
+          );
+        }
+      },
+    };
+
+    transactions.push(transaction);
+
+    return transaction;
+  }
+
+  async function runOperation(operation, input) {
+
+    const transaction =
+      createTransaction();
+
+    const result = await operation(
+      transaction,
+      centerRef,
+      userRef,
+      uid,
+      CENTER_ID,
+      input
+    );
+
+    transaction.commit();
+
+    return result;
+  }
+
+  async function previewSeries(input, now = new Date()) {
+
+    const transaction =
+      createTransaction();
+
+    const [
+      userSnapshot,
+      centerSnapshot,
+    ] = await Promise.all([
+      transaction.get(userRef),
+      transaction.get(centerRef),
+    ]);
+
+    const role =
+      resolveAppointmentManagementRole(
+        uid,
+        CENTER_ID,
+        userSnapshot.data(),
+        centerSnapshot.data()
+      );
+
+    const result =
+      await previewAppointmentSeries(
+        transaction,
+        centerRef,
+        centerSnapshot,
+        role,
+        input,
+        now
+      );
+
+    assert.equal(
+      transaction.writes.length,
+      0,
+      'La previsualización no debe realizar escrituras'
+    );
+
+    return result;
+  }
+
+  async function run(input) {
+
+    return runOperation(
+      createAppointments,
+      input
+    );
+  }
+
+  return {
+    uid,
+    put,
+    get,
+    remove,
+    list,
+    run,
+    runOperation,
+    previewSeries,
+    transactions,
+  };
+}
+
+
+
+// ==================================================
+// CITA COMPLETA PARA PRUEBAS DE EDICIÓN
+// ==================================================
+
+function createFullAppointment(overrides = {}) {
+
+  const timestamp = Timestamp.fromDate(
+    new Date('2026-11-25T10:00:00Z')
+  );
+
+  const appointment = {
+
+    ...createExistingAppointment(),
+
+    clientId: BASE_INPUT.clientId,
+    patientName: 'Paciente Prueba',
+
+    serviceId: BASE_INPUT.serviceId,
+    serviceName: 'Fisioterapia',
+
+    priceCents: 5000,
+    currency: 'EUR',
+
+    durationMinutes: 60,
+    timezone: 'Europe/Madrid',
+
+    source: 'admin',
+    notes: BASE_INPUT.notes,
+
+    recurrenceId: null,
+
+    clinicalEpisodeId: null,
+    clinicalSessionId: null,
+
+    deletedAt: null,
+    deletedBy: null,
+
+    cancelledAt: null,
+    cancelledBy: null,
+
+    createdAt: timestamp,
+    createdBy: OWNER_UID,
+
+    updatedAt: timestamp,
+    updatedBy: OWNER_UID,
+
+    ...overrides,
+  };
+
+  if (appointment.deleted === true) {
+
+    appointment.deletedAt =
+      appointment.deletedAt ?? timestamp;
+
+    appointment.deletedBy =
+      appointment.deletedBy ?? OWNER_UID;
+  }
+
+  if (appointment.status === 'cancelled') {
+
+    appointment.cancelledAt =
+      appointment.cancelledAt ?? timestamp;
+
+    appointment.cancelledBy =
+      appointment.cancelledBy ?? OWNER_UID;
+  }
+
+  return appointment;
+}
+
+module.exports = {
+  CENTER_ID,
+  CENTER_PATH,
+  OWNER_UID,
+  DEVELOPER_UID,
+  NOW,
+  BASE_INPUT,
+  SERIES_INPUT,
+  SERIES_DATES,
+  INVALID,
+  PRECONDITION,
+  DENIED,
+  createWeeklySchedule,
+  createClient,
+  createService,
+  createExistingAppointment,
+  createFullAppointment,
+  createFirestoreMock,
+};

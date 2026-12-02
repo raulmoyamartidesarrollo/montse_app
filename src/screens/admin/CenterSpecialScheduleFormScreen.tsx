@@ -51,6 +51,7 @@ import {
 import {
   createCenterSpecialSchedule,
   updateCenterSpecialSchedule,
+  getCenterSpecialScheduleByDate,
 } from '../../services/centerSpecialSchedules';
 
 import {
@@ -69,6 +70,8 @@ import DatePicker from '../../components/admin/schedules/DatePicker';
 import DailyScheduleEditor from '../../components/admin/schedules/DailyScheduleEditor';
 
 import useAdminDraftGuard from '../../hooks/useAdminDraftGuard';
+
+import useSchedulePermissionRefresh from '../../hooks/useSchedulePermissionRefresh';
 
 // ==================================================
 // TIPOS
@@ -124,39 +127,47 @@ export default function CenterSpecialScheduleFormScreen({
 }: Props) {
   const insets = useSafeAreaInsets();
 
-  const existingSchedule =
-    route.params?.schedule;
-
   const selectedDateISO =
     route.params?.dateISO;
 
   const isEditing =
-    existingSchedule !== undefined;
+    route.params?.mode === 'edit';
 
   const initialDateISO =
     isValidDateISO(selectedDateISO)
       ? selectedDateISO
       : getCenterTodayISO();
 
-  const [original] =
+  const [original, setOriginal] =
     useState<CreateCenterSpecialScheduleInput>(() =>
-      existingSchedule
-        ? {
-            dateISO: existingSchedule.dateISO,
-            reason: existingSchedule.reason,
-            ...cloneDailySchedule(existingSchedule),
-          }
-        : createEmptySpecialSchedule(
-            initialDateISO
-          )
+      createEmptySpecialSchedule(initialDateISO)
     );
 
   const [draft, setDraft] =
-    useState<CreateCenterSpecialScheduleInput>(() => ({
-      dateISO: original.dateISO,
-      reason: original.reason,
-      ...cloneDailySchedule(original),
-    }));
+    useState<CreateCenterSpecialScheduleInput>(() =>
+      createEmptySpecialSchedule(initialDateISO)
+    );
+
+  const [permissionsVerified, setPermissionsVerified] =
+    useState(false);
+
+  const permissionsVerifiedRef =
+    useRef(false);
+
+  const permissionRequestIdRef =
+    useRef(0);
+
+  const initializedRef =
+    useRef(false);
+
+  const permissionEpoch =
+    permissionRequestIdRef.current;
+
+  const [checkingPermissions, setCheckingPermissions] =
+    useState(true);
+
+  const [permissionError, setPermissionError] =
+    useState<string | null>(null);
 
   const [saving, setSaving] =
     useState(false);
@@ -182,6 +193,182 @@ export default function CenterSpecialScheduleFormScreen({
       mountedRef.current = false;
     };
   }, []);
+
+  // ==================================================
+  // INVALIDAR PERMISOS DEL FORMULARIO
+  // ==================================================
+
+  function invalidatePermissions() {
+    permissionRequestIdRef.current += 1;
+
+    permissionsVerifiedRef.current = false;
+
+    setPermissionsVerified(false);
+    setCheckingPermissions(true);
+
+    Keyboard.dismiss();
+  }
+
+  // ==================================================
+  // RETIRAR DATOS PRIVADOS
+  // ==================================================
+
+  function clearPrivateDraft() {
+    initializedRef.current = false;
+
+    setOriginal(
+      createEmptySpecialSchedule(initialDateISO)
+    );
+
+    setDraft(
+      createEmptySpecialSchedule(initialDateISO)
+    );
+
+    setSaveError(null);
+  }
+
+  // ==================================================
+  // CONSULTAR PERMISOS Y HORARIO
+  // ==================================================
+
+  async function refreshPermissions() {
+    if (
+      !mountedRef.current ||
+      !navigation.isFocused() ||
+      savingRef.current ||
+      savedRef.current
+    ) {
+      return;
+    }
+
+    invalidatePermissions();
+
+    const requestId =
+      permissionRequestIdRef.current;
+
+    setPermissionError(null);
+
+    try {
+      if (
+        route.params?.mode !== 'create' &&
+        route.params?.mode !== 'edit'
+      ) {
+        clearPrivateDraft();
+
+        setPermissionError(
+          'Los parámetros del formulario no son válidos.'
+        );
+
+        return;
+      }
+
+      if (
+        (isEditing || selectedDateISO !== undefined) &&
+        !isValidDateISO(selectedDateISO)
+      ) {
+        clearPrivateDraft();
+
+        setPermissionError(
+          'La fecha del horario especial no es válida.'
+        );
+
+        return;
+      }
+
+      const result =
+        await getCenterSpecialScheduleByDate(
+          initialDateISO
+        );
+
+      if (
+        !mountedRef.current ||
+        !navigation.isFocused() ||
+        requestId !== permissionRequestIdRef.current
+      ) {
+        return;
+      }
+
+      if (
+        !result.permissions.canWriteSchedules ||
+        !result.permissions.canReadPrivateReasons
+      ) {
+        clearPrivateDraft();
+
+        setPermissionError(
+          'No tienes permisos para modificar los horarios especiales.'
+        );
+
+        return;
+      }
+
+      if (isEditing && !result.schedule) {
+        clearPrivateDraft();
+
+        setPermissionError(
+          'Este horario especial ya no existe. Vuelve al listado para actualizar los datos.'
+        );
+
+        return;
+      }
+
+      if (!initializedRef.current) {
+        const initial =
+          isEditing && result.schedule
+            ? {
+                dateISO: result.schedule.dateISO,
+                reason: result.schedule.reason,
+                ...cloneDailySchedule(result.schedule),
+              }
+            : createEmptySpecialSchedule(initialDateISO);
+
+        setOriginal({
+          dateISO: initial.dateISO,
+          reason: initial.reason,
+          ...cloneDailySchedule(initial),
+        });
+
+        setDraft({
+          dateISO: initial.dateISO,
+          reason: initial.reason,
+          ...cloneDailySchedule(initial),
+        });
+
+        initializedRef.current = true;
+      }
+
+      permissionsVerifiedRef.current = true;
+
+      setPermissionsVerified(true);
+
+    } catch (error) {
+      if (
+        !mountedRef.current ||
+        requestId !== permissionRequestIdRef.current
+      ) {
+        return;
+      }
+
+      clearPrivateDraft();
+
+      setPermissionError(
+        'No se han podido verificar los permisos del formulario. Comprueba tu conexión y vuelve a intentarlo.'
+      );
+
+    } finally {
+      if (
+        mountedRef.current &&
+        requestId === permissionRequestIdRef.current
+      ) {
+        setCheckingPermissions(false);
+      }
+    }
+  }
+
+  useSchedulePermissionRefresh({
+    onRefresh: refreshPermissions,
+    onInvalidate: invalidatePermissions,
+    enabled: !saving && !discarding,
+  });
 
   // ==================================================
   // VALIDACIONES
@@ -210,6 +397,8 @@ export default function CenterSpecialScheduleFormScreen({
     );
 
   const disabled =
+    !permissionsVerified ||
+    checkingPermissions ||
     saving ||
     discarding ||
     savedRef.current;
@@ -302,6 +491,23 @@ export default function CenterSpecialScheduleFormScreen({
   }, [discarding, navigation]);
 
   // ==================================================
+  // VERIFICAR GENERACIÓN DE PERMISOS
+  // ==================================================
+
+  function canInteract() {
+    return (
+      mountedRef.current &&
+      permissionsVerifiedRef.current &&
+      permissionEpoch === permissionRequestIdRef.current &&
+      !disabled &&
+      !savingRef.current &&
+      !savedRef.current &&
+      !alertOpenRef.current &&
+      navigation.isFocused()
+    );
+  }
+
+  // ==================================================
   // MODIFICAR FECHA
   // ==================================================
 
@@ -310,10 +516,7 @@ export default function CenterSpecialScheduleFormScreen({
   ) {
     if (
       isEditing ||
-      disabled ||
-      savingRef.current ||
-      alertOpenRef.current ||
-      !navigation.isFocused() ||
+      !canInteract() ||
       !isValidDateISO(dateISO)
     ) {
       return;
@@ -335,10 +538,7 @@ export default function CenterSpecialScheduleFormScreen({
     schedule: DailySchedule
   ) {
     if (
-      disabled ||
-      savingRef.current ||
-      alertOpenRef.current ||
-      !navigation.isFocused()
+      !canInteract()
     ) {
       return;
     }
@@ -359,10 +559,7 @@ export default function CenterSpecialScheduleFormScreen({
     reason: string
   ) {
     if (
-      disabled ||
-      savingRef.current ||
-      alertOpenRef.current ||
-      !navigation.isFocused()
+      !canInteract()
     ) {
       return;
     }
@@ -382,10 +579,7 @@ export default function CenterSpecialScheduleFormScreen({
   async function handleSave() {
     if (
       !canSave ||
-      savingRef.current ||
-      savedRef.current ||
-      alertOpenRef.current ||
-      !navigation.isFocused()
+      !canInteract()
     ) {
       return;
     }
@@ -407,7 +601,7 @@ export default function CenterSpecialScheduleFormScreen({
 
     savingRef.current = true;
 
-    Keyboard.dismiss();
+    invalidatePermissions();
 
     setSaving(true);
     setSaveError(null);
@@ -517,7 +711,50 @@ export default function CenterSpecialScheduleFormScreen({
         </Text>
       </View>
 
+      {!permissionsVerified ? (
+        <View style={styles.permissionState}>
+          {checkingPermissions || saving ? (
+            <>
+              <ActivityIndicator
+                size="large"
+                color={colors.primary}
+              />
+
+              <Text style={styles.permissionStateText}>
+                {saving
+                  ? 'Guardando horario especial...'
+                  : 'Verificando permisos...'}
+              </Text>
+            </>
+          ) : (
+            <>
+              <Ionicons
+                name="lock-closed-outline"
+                size={36}
+                color={colors.primary}
+              />
+
+              <Text style={styles.permissionStateText}>
+                {permissionError ||
+                  'No se puede acceder al formulario.'}
+              </Text>
+
+              <Pressable
+                style={styles.saveButton}
+                onPress={() => void refreshPermissions()}
+                disabled={saving || discarding}
+                accessibilityRole="button"
+              >
+                <Text style={styles.saveButtonText}>
+                  Reintentar
+                </Text>
+              </Pressable>
+            </>
+          )}
+        </View>
+      ) : (
       <KeyboardAvoidingView
+        key={`special-schedule-${permissionEpoch}`}
         style={styles.content}
         behavior={
           Platform.OS === 'ios'
@@ -702,6 +939,7 @@ export default function CenterSpecialScheduleFormScreen({
         </View>
 
       </KeyboardAvoidingView>
+      )}
     </View>
   );
 }
@@ -718,6 +956,22 @@ const styles = StyleSheet.create({
 
   content: {
     flex: 1,
+  },
+
+  permissionState: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 28,
+    gap: 18,
+  },
+
+  permissionStateText: {
+    fontFamily: 'PlusJakartaSans_400Regular',
+    fontSize: 14,
+    lineHeight: 22,
+    color: colors.textSecondary,
+    textAlign: 'center',
   },
 
   header: {

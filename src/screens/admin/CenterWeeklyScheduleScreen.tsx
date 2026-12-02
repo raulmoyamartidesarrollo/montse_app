@@ -34,7 +34,7 @@ import {
 
 import {
   WEEK_DAYS,
-  type CenterSchedule,
+  type CenterScheduleWithPermissions,
   type DailySchedule,
   type WeeklySchedule,
   type WeekDay,
@@ -53,6 +53,8 @@ import WeeklyDayCard from '../../components/admin/schedules/WeeklyDayCard';
 import CopyScheduleModal from '../../components/admin/schedules/CopyScheduleModal';
 
 import useAdminDraftGuard from '../../hooks/useAdminDraftGuard';
+
+import useSchedulePermissionRefresh from '../../hooks/useSchedulePermissionRefresh';
 
 import {
   cloneWeeklySchedule,
@@ -75,7 +77,7 @@ export default function CenterWeeklyScheduleScreen() {
   const insets = useSafeAreaInsets();
 
   const [schedule, setSchedule] =
-    useState<CenterSchedule | null>(null);
+    useState<CenterScheduleWithPermissions | null>(null);
 
   const [draft, setDraft] =
     useState<WeeklySchedule | null>(null);
@@ -101,6 +103,19 @@ export default function CenterWeeklyScheduleScreen() {
   const [copySourceDay, setCopySourceDay] =
     useState<WeekDay | null>(null);
 
+  const [permissionsVerified, setPermissionsVerified] =
+    useState(false);
+
+  const [permissionRefreshError, setPermissionRefreshError] =
+    useState(false);
+
+  const [originalRevision, setOriginalRevision] =
+    useState<number | null>(null);
+
+  const permissionsVerifiedRef = useRef(false);
+
+  const canWriteSchedulesRef = useRef(false);
+
   const requestIdRef = useRef(0);
   const savingRef = useRef(false);
   const alertOpenRef = useRef(false);
@@ -113,61 +128,161 @@ export default function CenterWeeklyScheduleScreen() {
   // RECUPERAR HORARIO DEL CENTRO
   // ==================================================
 
-  const loadSchedule = useCallback(async () => {
+  const invalidatePermissions = useCallback(() => {
+    requestIdRef.current += 1;
+
+    permissionsVerifiedRef.current = false;
+    canWriteSchedulesRef.current = false;
+
+    setPermissionsVerified(false);
+    setCopySourceDay(null);
+  }, []);
+
+  const loadSchedule = useCallback(async (
+    discardDraft = false
+  ) => {
+    if (savingRef.current) {
+      return;
+    }
+
     const requestId = ++requestIdRef.current;
 
-    setLoading(true);
-    setError(null);
-    setSaveError(null);
+    permissionsVerifiedRef.current = false;
+    canWriteSchedulesRef.current = false;
+
+    setPermissionsVerified(false);
+    setPermissionRefreshError(false);
+
+    const hasExistingSchedule = schedule !== null;
+
+    if (!hasExistingSchedule) {
+      setLoading(true);
+      setError(null);
+    }
 
     try {
       const result = await getCenterSchedule();
 
-      if (requestId !== requestIdRef.current) {
+      if (
+        !mountedRef.current ||
+        requestId !== requestIdRef.current
+      ) {
         return;
       }
+
+      const canWrite =
+        result.permissions.canWriteSchedules;
+
+      const hasPendingChanges =
+        draft !== null &&
+        original !== null &&
+        !weeklySchedulesAreEqual(
+          draft,
+          original
+        );
+
+      // Si el servidor contiene exactamente el horario
+      // del borrador, no existen cambios pendientes
+      // que deban conservarse.
+
+      const draftMatchesServer =
+        result.weeklyConfigured &&
+        draft !== null &&
+        validateWeeklySchedule(draft).isValid &&
+        weeklySchedulesAreEqual(
+          normalizeWeeklySchedule(draft),
+          result.weekly
+        );
+
+      permissionsVerifiedRef.current = true;
+      canWriteSchedulesRef.current = canWrite;
 
       setSchedule(result);
+      setError(null);
 
-      setDraft(
-        cloneWeeklySchedule(result.weekly)
-      );
+      // Conservar el borrador únicamente cuando
+      // el usuario mantiene sus permisos.
 
-      setOriginal(
-        cloneWeeklySchedule(result.weekly)
-      );
+      if (
+        !canWrite ||
+        discardDraft ||
+        !hasPendingChanges ||
+        draftMatchesServer
+      ) {
+        setDraft(
+          cloneWeeklySchedule(result.weekly)
+        );
+
+        setOriginal(
+          cloneWeeklySchedule(result.weekly)
+        );
+
+        setOriginalRevision(
+          result.weeklyRevision
+        );
+
+        setSaveError(null);
+      }
+
+      if (!canWrite) {
+        setCopySourceDay(null);
+      }
+
+      setPermissionsVerified(true);
 
     } catch (err) {
-      if (requestId !== requestIdRef.current) {
+      if (
+        !mountedRef.current ||
+        requestId !== requestIdRef.current
+      ) {
         return;
       }
 
+      permissionsVerifiedRef.current = false;
+      canWriteSchedulesRef.current = false;
+
+      setPermissionsVerified(false);
+
       console.error(
-        '[CenterWeeklyScheduleScreen] Error cargando horario:',
+        '[CenterWeeklyScheduleScreen] Error verificando horario:',
         err
       );
 
-      setError(
-        'No se ha podido recuperar el horario del centro.'
-      );
+      if (hasExistingSchedule) {
+        setPermissionRefreshError(true);
+      } else {
+        setError(
+          'No se ha podido recuperar el horario del centro.'
+        );
+      }
 
     } finally {
-      if (requestId === requestIdRef.current) {
+      if (
+        mountedRef.current &&
+        requestId === requestIdRef.current
+      ) {
         setLoading(false);
       }
     }
-  }, []);
+  }, [schedule, draft, original]);
 
   useEffect(() => {
     mountedRef.current = true;
 
-    void loadSchedule();
-
     return () => {
       mountedRef.current = false;
       requestIdRef.current += 1;
+
+      permissionsVerifiedRef.current = false;
+      canWriteSchedulesRef.current = false;
     };
-  }, [loadSchedule]);
+  }, []);
+
+  useSchedulePermissionRefresh({
+    onRefresh: loadSchedule,
+    onInvalidate: invalidatePermissions,
+    enabled: !saving,
+  });
 
   useEffect(() => {
     return navigation.addListener('blur', () => {
@@ -186,6 +301,12 @@ export default function CenterWeeklyScheduleScreen() {
     [draft]
   );
 
+  const canWriteSchedules =
+    permissionsVerified &&
+    !loading &&
+    !error &&
+    schedule?.permissions.canWriteSchedules === true;
+
   const hasChanges =
     draft !== null &&
     original !== null &&
@@ -194,11 +315,29 @@ export default function CenterWeeklyScheduleScreen() {
       original
     );
 
+  const hasRevisionConflict =
+    schedule !== null &&
+    originalRevision !== null &&
+    schedule.weeklyRevision !== originalRevision;
+
+  const canEditSchedule =
+    canWriteSchedules &&
+    !hasRevisionConflict;
+
+  // Identifica la verificación de permisos asociada
+  // a los callbacks de este render.
+
+  const permissionEpoch =
+    requestIdRef.current;
+
   const needsConfiguration =
     schedule !== null &&
     !schedule.weeklyConfigured;
 
   const canSave =
+    canWriteSchedules &&
+    originalRevision !== null &&
+    !hasRevisionConflict &&
     !loading &&
     !saving &&
     !discarding &&
@@ -309,6 +448,10 @@ export default function CenterWeeklyScheduleScreen() {
     dailySchedule: DailySchedule
   ) => {
     if (
+      permissionEpoch !== requestIdRef.current ||
+      !permissionsVerifiedRef.current ||
+      !canWriteSchedulesRef.current ||
+      !canEditSchedule ||
       savingRef.current ||
       discarding ||
       alertOpenRef.current ||
@@ -339,6 +482,10 @@ export default function CenterWeeklyScheduleScreen() {
 
   const handleOpenCopy = (day: WeekDay) => {
     if (
+      permissionEpoch !== requestIdRef.current ||
+      !permissionsVerifiedRef.current ||
+      !canWriteSchedulesRef.current ||
+      !canEditSchedule ||
       !draft ||
       loading ||
       savingRef.current ||
@@ -380,6 +527,10 @@ export default function CenterWeeklyScheduleScreen() {
     destinationDays: WeekDay[]
   ) => {
     if (
+      permissionEpoch !== requestIdRef.current ||
+      !permissionsVerifiedRef.current ||
+      !canWriteSchedulesRef.current ||
+      !canEditSchedule ||
       copySourceDay === null ||
       !draft ||
       savingRef.current ||
@@ -443,6 +594,67 @@ export default function CenterWeeklyScheduleScreen() {
   };
 
   // ==================================================
+  // RESOLVER CONFLICTO DE REVISIÓN
+  // ==================================================
+
+  const handleReloadConflictingSchedule = () => {
+    if (
+      permissionEpoch !== requestIdRef.current ||
+      !hasRevisionConflict ||
+      !permissionsVerifiedRef.current ||
+      !canWriteSchedulesRef.current ||
+      savingRef.current ||
+      alertOpenRef.current ||
+      !navigation.isFocused()
+    ) {
+      return;
+    }
+
+    const requestId = requestIdRef.current;
+
+    alertOpenRef.current = true;
+
+    Alert.alert(
+      'Recuperar horario actualizado',
+
+      'El horario ha sido modificado desde otro dispositivo. Si recuperas la versión actualizada, perderás los cambios pendientes de este borrador.',
+
+      [
+        {
+          text: 'Cancelar',
+          style: 'cancel',
+          onPress: () => {
+            alertOpenRef.current = false;
+          },
+        },
+        {
+          text: 'Recuperar horario',
+          style: 'destructive',
+          onPress: () => {
+            alertOpenRef.current = false;
+
+            if (
+              requestId !== requestIdRef.current ||
+              !permissionsVerifiedRef.current ||
+              !canWriteSchedulesRef.current ||
+              savingRef.current ||
+              !navigation.isFocused()
+            ) {
+              return;
+            }
+
+            void loadSchedule(true);
+          },
+        },
+      ],
+
+      {
+        cancelable: false,
+      }
+    );
+  };
+
+  // ==================================================
   // GUARDAR HORARIO
   // ==================================================
 
@@ -450,6 +662,12 @@ export default function CenterWeeklyScheduleScreen() {
     weekly: WeeklySchedule
   ) => {
     if (
+      permissionEpoch !== requestIdRef.current ||
+      !permissionsVerifiedRef.current ||
+      !canWriteSchedulesRef.current ||
+      !canWriteSchedules ||
+      originalRevision === null ||
+      hasRevisionConflict ||
       savingRef.current ||
       !navigation.isFocused()
     ) {
@@ -458,13 +676,17 @@ export default function CenterWeeklyScheduleScreen() {
 
     savingRef.current = true;
 
+    invalidatePermissions();
+
     setSaving(true);
     setSaveError(null);
 
     try {
-      await updateCenterWeeklySchedule({
-        weekly,
-      });
+      const savedRevision =
+        await updateCenterWeeklySchedule({
+          weekly,
+          expectedRevision: originalRevision,
+        });
 
       if (!mountedRef.current) {
         return;
@@ -473,6 +695,8 @@ export default function CenterWeeklyScheduleScreen() {
       setOriginal(
         cloneWeeklySchedule(weekly)
       );
+
+      setOriginalRevision(savedRevision);
 
       setDraft(
         cloneWeeklySchedule(weekly)
@@ -483,6 +707,7 @@ export default function CenterWeeklyScheduleScreen() {
           ? {
               ...previous,
               weeklyConfigured: true,
+              weeklyRevision: savedRevision,
               weekly: cloneWeeklySchedule(weekly),
               updatedAt: null,
             }
@@ -503,9 +728,42 @@ export default function CenterWeeklyScheduleScreen() {
       );
 
       if (mountedRef.current) {
-        setSaveError(
-          'No se ha podido confirmar el guardado. Puedes volver a intentarlo.'
-        );
+        invalidatePermissions();
+
+        const errorCode =
+          typeof err === 'object' &&
+          err !== null &&
+          'code' in err &&
+          typeof err.code === 'string'
+            ? err.code
+            : null;
+
+        switch (errorCode) {
+          case 'functions/aborted':
+            setSaveError(
+              'El horario ha cambiado o existe un conflicto de guardado. Se comprobará la versión actual antes de continuar.'
+            );
+            break;
+
+          case 'functions/permission-denied':
+          case 'functions/unauthenticated':
+            setSaveError(
+              'No tienes permisos de escritura verificados. Se comprobará nuevamente tu acceso.'
+            );
+            break;
+
+          case 'functions/unavailable':
+          case 'functions/deadline-exceeded':
+            setSaveError(
+              'No se ha podido confirmar el guardado por un problema de conexión. Se comprobará el horario antes de permitir otro intento.'
+            );
+            break;
+
+          default:
+            setSaveError(
+              'No se ha podido confirmar el guardado. Se comprobará el horario antes de continuar.'
+            );
+        }
       }
 
     } finally {
@@ -519,6 +777,9 @@ export default function CenterWeeklyScheduleScreen() {
 
   const handleSave = () => {
     if (
+      permissionEpoch !== requestIdRef.current ||
+      !permissionsVerifiedRef.current ||
+      !canWriteSchedulesRef.current ||
       !canSave ||
       !draft ||
       savingRef.current ||
@@ -543,6 +804,9 @@ export default function CenterWeeklyScheduleScreen() {
       );
 
     if (allDaysClosed) {
+      const confirmationEpoch =
+        requestIdRef.current;
+
       alertOpenRef.current = true;
 
       Alert.alert(
@@ -562,6 +826,16 @@ export default function CenterWeeklyScheduleScreen() {
             text: 'Guardar',
             onPress: () => {
               alertOpenRef.current = false;
+
+              if (
+                confirmationEpoch !== requestIdRef.current ||
+                !permissionsVerifiedRef.current ||
+                !canWriteSchedulesRef.current ||
+                savingRef.current ||
+                !navigation.isFocused()
+              ) {
+                return;
+              }
 
               void persistSchedule(weekly);
             },
@@ -586,8 +860,10 @@ export default function CenterWeeklyScheduleScreen() {
   const footerMessage =
     saving
       ? 'Guardando horario del centro...'
-      : validation && !validation.isValid
-        ? validation.firstError
+      : hasRevisionConflict
+        ? 'El horario ha cambiado desde otro dispositivo. Debes recuperar la versión actualizada.'
+        : validation && !validation.isValid
+          ? validation.firstError
         : hasChanges
           ? 'Tienes cambios pendientes de guardar.'
           : needsConfiguration
@@ -660,8 +936,9 @@ export default function CenterWeeklyScheduleScreen() {
             </Text>
 
             <Text style={styles.infoDescription}>
-              Define los días y las horas habituales
-              de apertura de tu centro.
+              {canWriteSchedules
+                ? 'Define los días y las horas habituales de apertura de tu centro.'
+                : 'Consulta los días y las horas habituales de apertura del centro.'}
             </Text>
           </View>
         </View>
@@ -710,6 +987,71 @@ export default function CenterWeeklyScheduleScreen() {
 
         {!loading && !error && schedule && draft && validation && (
           <>
+            {!canWriteSchedules && (
+              <View style={styles.noticeCard}>
+                <Ionicons
+                  name="lock-closed-outline"
+                  size={23}
+                  color={colors.primary}
+                />
+
+                <Text style={styles.noticeText}>
+                  {permissionRefreshError
+                    ? 'No se han podido verificar los permisos. La edición está bloqueada temporalmente.'
+                    : !permissionsVerified
+                      ? 'Comprobando permisos del horario...'
+                      : 'Modo de solo lectura. Únicamente la persona autorizada puede modificar el horario del centro.'}
+                </Text>
+              </View>
+            )}
+
+            {permissionRefreshError && (
+              <Pressable
+                style={[
+                  styles.retryButton,
+                  { marginTop: 12 },
+                ]}
+                onPress={() => void loadSchedule()}
+                accessibilityRole="button"
+              >
+                <Text style={styles.retryText}>
+                  Volver a comprobar permisos
+                </Text>
+              </Pressable>
+            )}
+
+            {canWriteSchedules && hasRevisionConflict && (
+              <>
+                <View style={styles.noticeCard}>
+                  <Ionicons
+                    name="alert-circle-outline"
+                    size={23}
+                    color={colors.error}
+                  />
+
+                  <Text style={styles.noticeText}>
+                    El horario ha sido modificado desde otro dispositivo.
+                    Tus cambios pendientes se conservan, pero no pueden
+                    guardarse hasta recuperar el horario actualizado.
+                  </Text>
+                </View>
+
+                <Pressable
+                  style={[
+                    styles.retryButton,
+                    { marginTop: 12, marginBottom: 12 },
+                  ]}
+                  onPress={handleReloadConflictingSchedule}
+                  disabled={saving || discarding}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.retryText}>
+                    Recuperar horario actualizado
+                  </Text>
+                </Pressable>
+              </>
+            )}
+
             {!schedule.weeklyConfigured && (
               <View style={styles.noticeCard}>
                 <Ionicons
@@ -719,8 +1061,9 @@ export default function CenterWeeklyScheduleScreen() {
                 />
 
                 <Text style={styles.noticeText}>
-                  Todavía no has configurado el horario
-                  habitual de tu centro.
+                  {canWriteSchedules
+                    ? 'Todavía no has configurado el horario habitual de tu centro.'
+                    : 'El horario habitual del centro todavía no está configurado.'}
                 </Text>
               </View>
             )}
@@ -740,10 +1083,14 @@ export default function CenterWeeklyScheduleScreen() {
                     dailySchedule
                   )
                 }
-                onCopy={() =>
-                  handleOpenCopy(day)
+                onCopy={
+                  canEditSchedule
+                    ? () => handleOpenCopy(day)
+                    : undefined
                 }
+                readOnly={!canEditSchedule}
                 disabled={
+                  !canEditSchedule ||
                   saving ||
                   discarding ||
                   copySourceDay !== null
@@ -760,7 +1107,7 @@ export default function CenterWeeklyScheduleScreen() {
         )}
       </ScrollView>
 
-      {!loading && !error && schedule && draft && (
+      {canWriteSchedules && !loading && !error && schedule && draft && (
         <View
           style={[
             styles.footer,
@@ -833,7 +1180,7 @@ export default function CenterWeeklyScheduleScreen() {
 
       {/* MODAL PARA COPIAR HORARIOS */}
 
-      {copySourceDay !== null && draft && (
+      {canEditSchedule && copySourceDay !== null && draft && (
         <CopyScheduleModal
           key={copySourceDay}
           sourceDay={copySourceDay}

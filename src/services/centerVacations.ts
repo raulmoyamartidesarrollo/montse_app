@@ -3,6 +3,10 @@ import { httpsCallable } from 'firebase/functions';
 import { functions } from '../lib/firebase';
 
 import {
+  isCenterSchedulePermissions,
+} from '../types/centerSchedulePermissions';
+
+import {
   MAX_VACATION_REASON_LENGTH,
   MAX_VACATION_PAGE_SIZE,
   DEFAULT_VACATION_PAGE_SIZE,
@@ -204,6 +208,7 @@ export async function getCenterVacations(
   if (
     !data ||
     data.success !== true ||
+    !isCenterSchedulePermissions(data.permissions) ||
     !Array.isArray(data.vacations) ||
     typeof data.hasMore !== 'boolean' ||
     data.vacations.length >
@@ -342,7 +347,27 @@ export async function getCenterVacations(
     );
   }
 
-  return data;
+  return {
+    ...data,
+
+    permissions: {
+      canWriteSchedules:
+        data.permissions.canWriteSchedules,
+
+      canReadPrivateReasons:
+        data.permissions.canReadPrivateReasons,
+    },
+
+    vacations:
+      data.vacations.map((vacation) => ({
+        ...vacation,
+
+        reason:
+          data.permissions.canReadPrivateReasons
+            ? vacation.reason
+            : 'Vacaciones',
+      })),
+  };
 }
 
 // ==================================================

@@ -21,10 +21,6 @@ import CenterVacationFormScreen, {
   type CenterVacationFormParams,
 } from '../screens/admin/CenterVacationFormScreen';
 
-import type {
-  CenterSpecialSchedule,
-} from '../types/centerSpecialSchedules';
-
 import type { CenterSettings } from '../services/centers';
 
 export type AdminMoreStackParamList = {
@@ -40,10 +36,15 @@ export type AdminMoreStackParamList = {
 
   CenterVacationForm: CenterVacationFormParams | undefined;
 
-  CenterSpecialScheduleForm: {
-    schedule?: CenterSpecialSchedule;
-    dateISO?: string;
-  } | undefined;
+  CenterSpecialScheduleForm:
+    | {
+        mode: 'create';
+        dateISO?: string;
+      }
+    | {
+        mode: 'edit';
+        dateISO: string;
+      };
 
   CenterGeneral: {
     center: CenterSettings;
