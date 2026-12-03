@@ -27,9 +27,20 @@ import {
 
 import {
   previewAppointment,
-  validateAppointmentPreviewInput,
-  type AppointmentPreviewInput,
+  previewAppointmentAvailability,
 } from "./appointmentPreview";
+
+import {
+  isNewPatientAppointment,
+  validateAppointmentBookingPreviewInput,
+  type AppointmentBookingPreviewInput,
+} from "./appointmentPatientSelection";
+
+import {
+  prepareClientCreation,
+  writePreparedClient,
+  type PreparedClientCreation,
+} from "../clients/clientCreation";
 
 import {
   resolveAppointmentManagementRole,
@@ -49,13 +60,17 @@ import {
 // TIPOS
 // ==================================================
 
-export interface AppointmentCreationInput
-  extends AppointmentPreviewInput {
+export type AppointmentCreationInput =
+  AppointmentBookingPreviewInput & {
+    notes: string;
+    requestId: string;
+    allowPartial: boolean;
+    acceptedDates: string[];
+  };
 
-  notes: string;
-  requestId: string;
-  allowPartial: boolean;
-  acceptedDates: string[];
+export interface CreatedAppointmentPatient {
+  clientId: string;
+  linkingCode: string | null;
 }
 
 export interface AppointmentCreationResult {
@@ -70,6 +85,8 @@ export interface AppointmentCreationResult {
   totalRequested: number;
   totalCreated: number;
   totalSkipped: number;
+
+  createdPatient?: CreatedAppointmentPatient;
 }
 
 // ==================================================
@@ -102,7 +119,7 @@ export function validateAppointmentCreationInput(
   } = input;
 
   const preview =
-    validateAppointmentPreviewInput(previewInput);
+    validateAppointmentBookingPreviewInput(previewInput);
 
   const normalizedNotes =
     validateAppointmentNotes(notes);
@@ -216,20 +233,35 @@ export async function createAppointments(
   // PACIENTE AUTORIZADO
   // ------------------------------------------------
 
-  const clientSnapshot =
-    await transaction.get(
-      centerRef
-        .collection("clients")
-        .doc(input.clientId)
+  const creatingNewPatient =
+    isNewPatientAppointment(input);
+
+  let client:
+    FirebaseFirestore.DocumentData | undefined;
+
+  let preparedClient:
+    PreparedClientCreation | null = null;
+
+  let clientId = "";
+
+  if (!creatingNewPatient) {
+    clientId = input.clientId;
+
+    const clientSnapshot =
+      await transaction.get(
+        centerRef
+          .collection("clients")
+          .doc(clientId)
+      );
+
+    client = clientSnapshot.data();
+
+    assertFullAppointmentAccess(
+      role,
+      clientSnapshot.exists,
+      client
     );
-
-  const client = clientSnapshot.data();
-
-  assertFullAppointmentAccess(
-    role,
-    clientSnapshot.exists,
-    client
-  );
+  }
 
   // ------------------------------------------------
   // EVITAR OPERACIONES DUPLICADAS
@@ -270,13 +302,72 @@ export async function createAppointments(
       );
     }
 
-    return operation.result as
-      AppointmentCreationResult;
+    const previousResult =
+      operation.result as AppointmentCreationResult;
+
+    if (creatingNewPatient) {
+
+      const previousClientId =
+        previousResult.createdPatient?.clientId;
+
+      if (!previousClientId) {
+        throw new HttpsError(
+          "failed-precondition",
+          "No se ha encontrado el paciente de la operación anterior."
+        );
+      }
+
+      validateAppointmentDocumentId(
+        previousClientId
+      );
+
+      const previousClientSnapshot =
+        await transaction.get(
+          centerRef
+            .collection("clients")
+            .doc(previousClientId)
+        );
+
+      assertFullAppointmentAccess(
+        role,
+        previousClientSnapshot.exists,
+        previousClientSnapshot.data()
+      );
+
+      return {
+        ...previousResult,
+
+        createdPatient: {
+          clientId: previousClientId,
+          linkingCode: null,
+        },
+      };
+    }
+
+    return previousResult;
   }
 
   // ------------------------------------------------
   // VALIDAR NOMBRE DEL PACIENTE
   // ------------------------------------------------
+
+  if (creatingNewPatient) {
+
+    preparedClient =
+      await prepareClientCreation(
+        transaction,
+        centerRef,
+        uid,
+        centerId,
+        userSnapshot.data(),
+        centerSnapshot.data(),
+        input.newClient,
+        "quick"
+      );
+
+    clientId = preparedClient.clientRef.id;
+    client = preparedClient.input;
+  }
 
   const patientName = [
     typeof client?.name === "string"
@@ -316,15 +407,22 @@ export async function createAppointments(
       current.dateISO
     );
 
-  const preview =
-    await previewAppointment(
-      transaction,
-      centerRef,
-      centerSnapshot,
-      role,
-      input,
-      now
-    );
+  const preview = creatingNewPatient
+    ? await previewAppointmentAvailability(
+        transaction,
+        centerRef,
+        centerSnapshot,
+        input,
+        now
+      )
+    : await previewAppointment(
+        transaction,
+        centerRef,
+        centerSnapshot,
+        role,
+        input,
+        now
+      );
 
   const availableOccurrences =
     preview.occurrences.filter(
@@ -395,9 +493,16 @@ export async function createAppointments(
   // A PARTIR DE AQUÍ: SOLO ESCRITURAS
   // ==================================================
 
+  const createdPatient = preparedClient
+    ? writePreparedClient(
+        transaction,
+        preparedClient
+      )
+    : null;
+
   if (seriesRef && input.recurrence) {
     transaction.create(seriesRef, {
-      clientId: input.clientId,
+      clientId,
       serviceId: input.serviceId,
 
       startDateISO: input.dateISO,
@@ -430,7 +535,7 @@ export async function createAppointments(
       .doc();
 
     transaction.create(appointmentRef, {
-      clientId: input.clientId,
+      clientId,
       patientName,
 
       serviceId: input.serviceId,
@@ -493,6 +598,15 @@ export async function createAppointments(
     totalRequested: requestedDates.length,
     totalCreated: availableDates.length,
     totalSkipped: skippedDates.length,
+
+    ...(createdPatient
+      ? {
+          createdPatient: {
+            clientId: createdPatient.clientId,
+            linkingCode: null,
+          },
+        }
+      : {}),
   };
 
   // ------------------------------------------------
@@ -515,6 +629,17 @@ export async function createAppointments(
     lock,
     uid
   );
+
+  if (createdPatient) {
+    return {
+      ...result,
+
+      createdPatient: {
+        clientId: createdPatient.clientId,
+        linkingCode: createdPatient.linkingCode,
+      },
+    };
+  }
 
   return result;
 }

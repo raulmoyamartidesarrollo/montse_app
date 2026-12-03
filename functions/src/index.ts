@@ -7,10 +7,12 @@ import {
   Timestamp,
 } from "firebase-admin/firestore";
 import { getAuth } from "firebase-admin/auth";
+import { createHash } from "node:crypto";
+
 import {
-  createHash,
-  randomInt,
-} from "node:crypto";
+  generatePatientLinkCode,
+  PATIENT_LINK_CODE_EXPIRY_MS,
+} from "./clients/clientLinkingCode";
 
 import {
   createEmptyWeeklySchedule,
@@ -984,48 +986,6 @@ export const deleteCenterService = onCall(
 
 const MAX_ATTEMPTS = 5;
 const ATTEMPT_WINDOW_MS = 60 * 60 * 1000;
-// Los códigos de vinculación caducan a los 7 días.
-const PATIENT_LINK_CODE_EXPIRY_MS =
-  7 * 24 * 60 * 60 * 1000;
-/**
- * Genera un código de vinculación para pacientes.
- *
- * Formato:
- * 3 letras + 4 números.
- *
- * Ejemplo: KPM4827
- *
- * El código original se entrega una sola vez.
- * En Firestore se almacena únicamente su hash.
- */
-function generatePatientLinkCode(): {
-  code: string;
-  codeHash: string;
-} {
-  const letters = "ABCDEFGHJKLMNPQRSTUVWXYZ";
-  const numbers = "0123456789";
-
-  let code = "";
-
-  // Generar tres letras aleatorias.
-  for (let i = 0; i < 3; i++) {
-    code += letters[randomInt(letters.length)];
-  }
-
-  // Generar cuatro números aleatorios.
-  for (let i = 0; i < 4; i++) {
-    code += numbers[randomInt(numbers.length)];
-  }
-
-  const codeHash = createHash("sha256")
-    .update(code)
-    .digest("hex");
-
-  return {
-    code,
-    codeHash,
-  };
-}
 
 type AdminRole = "owner" | "developer";
 
@@ -2743,195 +2703,39 @@ export const createCenterClient = onCall(
       );
     }
 
-    const userRef = db.collection("users").doc(uid);
-    const centerRef = db.collection("centers").doc(CENTER_ID);
+    const {
+      createPatient,
+    } = await import("./clients/clientCreation.js");
 
-    const input = request.data;
+    const {
+      validateClientCreationInput,
+    } = await import("./clients/clientValidation.js");
 
-    if (
-      !input ||
-      typeof input !== "object" ||
-      Array.isArray(input)
-    ) {
-      throw new HttpsError(
-        "invalid-argument",
-        "Los datos del paciente no son válidos."
-      );
-    }
+    const input = validateClientCreationInput(
+      request.data,
+      "manual"
+    );
 
-    const allowedKeys = [
-      "name",
-      "surname",
-      "phone",
-      "email",
-    ];
+    const userRef = db
+      .collection("users")
+      .doc(uid);
 
-    if (
-      Object.keys(input).some(
-        (key) => !allowedKeys.includes(key)
-      )
-    ) {
-      throw new HttpsError(
-        "invalid-argument",
-        "Se han enviado campos no permitidos."
-      );
-    }
+    const centerRef = db
+      .collection("centers")
+      .doc(CENTER_ID);
 
-    const readString = (
-      key: string,
-      maxLength: number
-    ): string => {
-      const value = input[key];
-
-      if (
-        typeof value !== "string" ||
-        value.length > maxLength
-      ) {
-        throw new HttpsError(
-          "invalid-argument",
-          `El campo ${key} no es válido.`
-        );
-      }
-
-      return value.trim();
-    };
-
-    const name = readString("name", 100);
-    const surname = readString("surname", 150);
-    const phone = readString("phone", 30);
-    const email = readString("email", 200).toLowerCase();
-
-    if (!name || !surname || !phone) {
-      throw new HttpsError(
-        "invalid-argument",
-        "Nombre, apellidos y teléfono son obligatorios."
-      );
-    }
-
-    if (!/^\+?[0-9\s()-]{7,30}$/.test(phone)) {
-      throw new HttpsError(
-        "invalid-argument",
-        "El teléfono no tiene un formato válido."
-      );
-    }
-
-    if (
-      email &&
-      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
-    ) {
-      throw new HttpsError(
-        "invalid-argument",
-        "El correo electrónico no es válido."
-      );
-    }
-
-   
-
-const clientRef = centerRef.collection("clients").doc();
-const linking = generatePatientLinkCode();
-
-const linkingCodeRef = centerRef
-  .collection("patientLinkCodes")
-  .doc(linking.codeHash);
-
-const linkingExpiresAt = Timestamp.fromMillis(
-  Date.now() + PATIENT_LINK_CODE_EXPIRY_MS
-);
-
-    await db.runTransaction(async (transaction) => {
-      const userSnapshot = await transaction.get(userRef);
-      const centerSnapshot = await transaction.get(centerRef);
-      const linkingCodeSnapshot =
-        await transaction.get(linkingCodeRef);
-
-      if (linkingCodeSnapshot.exists) {
-        throw new HttpsError(
-          "already-exists",
-          "Se ha producido una coincidencia al generar el código. Inténtalo de nuevo."
-        );
-      }
-
-      if (!userSnapshot.exists || !centerSnapshot.exists) {
-        throw new HttpsError(
-          "failed-precondition",
-          "No se ha encontrado el usuario o el centro."
-        );
-      }
-
-      const userData = userSnapshot.data();
-      const centerData = centerSnapshot.data();
-
-      const roles: string[] = Array.isArray(userData?.roles)
-        ? userData.roles
-        : [];
-
-      const isOwner =
-        roles.includes("owner") &&
-        centerData?.ownerActivated === true &&
-        centerData?.ownerUid === uid;
-
-      const isDeveloper = roles.includes("developer");
-
-      if (
-        userData?.centerId !== CENTER_ID ||
-        (!isOwner && !isDeveloper)
-      ) {
-        throw new HttpsError(
-          "permission-denied",
-          "No tienes permisos para registrar pacientes."
-        );
-      }
-
-      // El tipo de paciente se determina en el servidor.
-      // La aplicación no puede decidir si es de prueba.
-      const isTest = !isOwner && isDeveloper;
-
-      transaction.create(clientRef, {
-        name,
-        surname,
-        phone,
-        email,
-
-        status: "active",
-        source: "manual",
-        isTest,
-
-        // El paciente todavía no tiene cuenta vinculada.
-        userId: null,
-
-        // Código para vincular una futura cuenta.
-        linking: {
-          status: "pending",
-          codeHash: linking.codeHash,
-
-          createdAt: FieldValue.serverTimestamp(),
-
-         expiresAt: linkingExpiresAt,
-
-          usedAt: null,
-          usedBy: null,
-        },
-
-        createdBy: uid,
-        createdAt: FieldValue.serverTimestamp(),
-        updatedAt: FieldValue.serverTimestamp(),
-      });
-      transaction.create(linkingCodeRef, {
-        clientId: clientRef.id,
-        status: "pending",
-        createdAt: FieldValue.serverTimestamp(),
-        expiresAt: linkingExpiresAt,
-      });
-  });
-
-    return {
-  success: true,
-  clientId: clientRef.id,
-
-  // Se devuelve una única vez.
-  // No se almacena en texto plano.
-  linkingCode: linking.code,
-};
+    return db.runTransaction(
+      (transaction) =>
+        createPatient(
+          transaction,
+          centerRef,
+          userRef,
+          uid,
+          CENTER_ID,
+          input,
+          "manual"
+        )
+    );
   }
 );
 
@@ -9400,14 +9204,19 @@ export const previewCenterAppointment = onCall(
     }
 
     const {
-      validateAppointmentPreviewInput,
-      previewAppointment,
+      validateAppointmentBookingPreviewInput,
     } = await import(
-      "./appointments/appointmentPreview.js"
+      "./appointments/appointmentPatientSelection.js"
+    );
+
+    const {
+      previewAppointmentBooking,
+    } = await import(
+      "./appointments/appointmentBookingPreview.js"
     );
 
     const input =
-      validateAppointmentPreviewInput(
+      validateAppointmentBookingPreviewInput(
         request.data
       );
 
@@ -9420,31 +9229,15 @@ export const previewCenterAppointment = onCall(
       .doc(CENTER_ID);
 
     return db.runTransaction(
-      async (transaction) => {
-        const [
-          userSnapshot,
-          centerSnapshot,
-        ] = await Promise.all([
-          transaction.get(userRef),
-          transaction.get(centerRef),
-        ]);
-
-        const role =
-          resolveAppointmentManagementRole(
-            uid,
-            CENTER_ID,
-            userSnapshot.data(),
-            centerSnapshot.data()
-          );
-
-        return previewAppointment(
+      async (transaction) =>
+        previewAppointmentBooking(
           transaction,
           centerRef,
-          centerSnapshot,
-          role,
+          userRef,
+          uid,
+          CENTER_ID,
           input
-        );
-      }
+        )
     );
   }
 );
