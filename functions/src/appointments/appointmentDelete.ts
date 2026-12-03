@@ -191,6 +191,20 @@ export async function deleteAppointment(
   }
 
   // ------------------------------------------------
+  // PROTEGER CONSUMOS DE BONOS
+  // ------------------------------------------------
+
+  if (
+    storedAppointment?.sessionPackageUsage !== undefined &&
+    storedAppointment?.sessionPackageUsage !== null
+  ) {
+    throw new HttpsError(
+      "failed-precondition",
+      "No se puede eliminar una cita con una sesión de bono descontada."
+    );
+  }
+
+  // ------------------------------------------------
   // PROTEGER VINCULACIONES CLÍNICAS
   // ------------------------------------------------
 

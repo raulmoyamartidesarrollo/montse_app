@@ -271,6 +271,7 @@ function createFirestoreMock(options = {}) {
       orders: [],
       projection: null,
       limitCount: null,
+      startAfterValues: null,
 
       doc(id) {
 
@@ -319,6 +320,24 @@ function createFirestoreMock(options = {}) {
         return this;
       },
 
+      startAfter(...values) {
+
+        assert.ok(
+          this.orders.length > 0,
+          'El cursor requiere una ordenación'
+        );
+
+        assert.equal(
+          values.length,
+          this.orders.length,
+          'El cursor debe coincidir con los campos de ordenación'
+        );
+
+        this.startAfterValues = values;
+
+        return this;
+      },
+
       select(...fields) {
 
         this.projection = fields;
@@ -333,6 +352,35 @@ function createFirestoreMock(options = {}) {
     return field === '__name__'
       ? document.id
       : document.data?.[field];
+  }
+
+  function compareQueryValues(first, second) {
+
+    if (
+      first instanceof Timestamp &&
+      second instanceof Timestamp
+    ) {
+
+      if (first.seconds !== second.seconds) {
+        return first.seconds < second.seconds
+          ? -1
+          : 1;
+      }
+
+      if (first.nanoseconds !== second.nanoseconds) {
+        return first.nanoseconds < second.nanoseconds
+          ? -1
+          : 1;
+      }
+
+      return 0;
+    }
+
+    return first < second
+      ? -1
+      : first > second
+        ? 1
+        : 0;
   }
 
   function applyQuery(query) {
@@ -383,7 +431,7 @@ function createFirestoreMock(options = {}) {
         const b = getField(second, field);
 
         const comparison =
-          a < b ? -1 : a > b ? 1 : 0;
+          compareQueryValues(a, b);
 
         if (comparison !== 0) {
 
@@ -395,6 +443,43 @@ function createFirestoreMock(options = {}) {
 
       return 0;
     });
+
+    if (query.startAfterValues !== null) {
+
+      entries = entries.filter((document) => {
+
+        for (
+          let index = 0;
+          index < query.orders.length;
+          index += 1
+        ) {
+
+          const [field, direction] =
+            query.orders[index];
+
+          const actual =
+            getField(document, field);
+
+          const expected =
+            query.startAfterValues[index];
+
+          const comparison =
+            compareQueryValues(actual, expected);
+
+          const orderedComparison =
+            direction === 'desc'
+              ? -comparison
+              : comparison;
+
+          if (orderedComparison !== 0) {
+            return orderedComparison > 0;
+          }
+        }
+
+        // Excluir el propio documento del cursor.
+        return false;
+      });
+    }
 
     if (query.limitCount !== null) {
 
@@ -460,6 +545,56 @@ function createFirestoreMock(options = {}) {
   // ------------------------------------------------
   // TRANSACCIÓN SIMULADA
   // ------------------------------------------------
+
+  // ------------------------------------------------
+  // ACTUALIZACIONES CON NOTACION DE PUNTOS
+  // ------------------------------------------------
+
+  function applyDocumentUpdate(document, updates) {
+
+    const result = { ...document };
+
+    for (const [field, value] of Object.entries(updates)) {
+
+      const segments = field.split('.');
+
+      assert.ok(
+        segments.every((segment) => segment.length > 0),
+        `Ruta de campo no válida: ${field}`
+      );
+
+      let target = result;
+
+      for (const segment of segments.slice(0, -1)) {
+
+        const current = target[segment];
+
+        assert.ok(
+          current === undefined ||
+          (
+            current !== null &&
+            typeof current === 'object' &&
+            !Array.isArray(current) &&
+            (
+              Object.getPrototypeOf(current) === Object.prototype ||
+              Object.getPrototypeOf(current) === null
+            )
+          ),
+          `Campo anidado no válido: ${field}`
+        );
+
+        target[segment] = {
+          ...(current ?? {}),
+        };
+
+        target = target[segment];
+      }
+
+      target[segments.at(-1)] = value;
+    }
+
+    return result;
+  }
 
   function createTransaction() {
 
@@ -556,10 +691,13 @@ function createFirestoreMock(options = {}) {
               `Documento inexistente: ${path}`
             );
 
-            pending.set(path, {
-              ...pending.get(path),
-              ...write.data,
-            });
+            pending.set(
+              path,
+              applyDocumentUpdate(
+                pending.get(path),
+                write.data
+              )
+            );
 
           } else if (write.type === 'set') {
 
@@ -580,18 +718,34 @@ function createFirestoreMock(options = {}) {
 
         function resolveServerTimestamps(data) {
 
-          return Object.fromEntries(
-            Object.entries(data).map(([key, value]) => [
+          if (
+            data instanceof FieldValue &&
+            data.isEqual(FieldValue.serverTimestamp())
+          ) {
+            return commitTimestamp;
+          }
 
-              key,
+          if (Array.isArray(data)) {
+            return data.map(resolveServerTimestamps);
+          }
 
-              value instanceof FieldValue &&
-              value.isEqual(FieldValue.serverTimestamp())
-                ? commitTimestamp
-                : value,
+          if (
+            data !== null &&
+            typeof data === 'object' &&
+            (
+              Object.getPrototypeOf(data) === Object.prototype ||
+              Object.getPrototypeOf(data) === null
+            )
+          ) {
+            return Object.fromEntries(
+              Object.entries(data).map(([key, value]) => [
+                key,
+                resolveServerTimestamps(value),
+              ])
+            );
+          }
 
-            ])
-          );
+          return data;
         }
 
         documents.clear();

@@ -1,5 +1,6 @@
 import React, {
   useCallback,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -48,6 +49,19 @@ import {
   setCenterClientStatus,
   regenerateClientLinkingCode,
 } from '../../services/clients';
+
+import PatientSessionPackageSummary from '../../components/admin/sessionPackages/PatientSessionPackageSummary';
+import PatientSessionPackageCard from '../../components/admin/sessionPackages/PatientSessionPackageCard';
+import PatientSessionPackageHistory from '../../components/admin/sessionPackages/PatientSessionPackageHistory';
+import AssignPatientSessionPackageModal from '../../components/admin/sessionPackages/AssignPatientSessionPackageModal';
+
+import {
+  getPatientSessionPackages,
+} from '../../services/sessionPackages';
+
+import type {
+  GetPatientSessionPackagesResponse,
+} from '../../types/sessionPackages';
 
 import { colors } from '../../theme/colors';
 
@@ -204,8 +218,27 @@ const [generatedCodeExpiresAt, setGeneratedCodeExpiresAt] =
     const [editingClient, setEditingClient] =
   useState<CenterClient | null>(null);
 
+  const [patientPackages, setPatientPackages] =
+    useState<GetPatientSessionPackagesResponse | null>(null);
+
+  const [packagesLoading, setPackagesLoading] =
+    useState(false);
+
+  const [packagesError, setPackagesError] =
+    useState<string | null>(null);
+
+  const [packagesRevision, setPackagesRevision] =
+    useState(0);
+
+  const [assigningPackageClient, setAssigningPackageClient] =
+    useState<CenterClient | null>(null);
+
 type PendingPatientAction =
   | { type: 'edit' }
+  | {
+      type: 'assignPackage';
+      client: CenterClient;
+    }
   | {
       type: 'clinicalHistory';
       clientId: string;
@@ -228,6 +261,11 @@ const finishPatientModalAction = () => {
 
   if (action.type === 'edit') {
     setEditPatientVisible(true);
+    return;
+  }
+
+  if (action.type === 'assignPackage') {
+    setAssigningPackageClient(action.client);
     return;
   }
 
@@ -364,6 +402,96 @@ const [updatingStatusClientId, setUpdatingStatusClientId] =
       ) ?? null,
     [clients, selectedClientId]
   );
+
+  const packageClientId =
+    selectedClient && !selectedClient.deleted
+      ? selectedClient.id
+      : null;
+
+  useEffect(() => {
+    let active = true;
+
+    setPatientPackages(null);
+    setPackagesError(null);
+
+    if (!packageClientId) {
+      setPackagesLoading(false);
+      return;
+    }
+
+    setPackagesLoading(true);
+
+    const loadPackages = async () => {
+      try {
+        const result =
+          await getPatientSessionPackages(packageClientId);
+
+        if (active) {
+          setPatientPackages(result);
+        }
+      } catch {
+        if (active) {
+          setPackagesError(
+            'No se han podido consultar los bonos del paciente.'
+          );
+        }
+      } finally {
+        if (active) {
+          setPackagesLoading(false);
+        }
+      }
+    };
+
+    void loadPackages();
+
+    return () => {
+      active = false;
+    };
+  }, [packageClientId, packagesRevision]);
+
+  const currentPatientPackages =
+    patientPackages?.clientId === packageClientId
+      ? patientPackages
+      : null;
+
+  const handleOpenAssignPackage = () => {
+    if (
+      !selectedClient ||
+      selectedClient.deleted ||
+      selectedClient.status !== 'active' ||
+      pendingPatientActionRef.current
+    ) {
+      return;
+    }
+
+    pendingPatientActionRef.current = {
+      type: 'assignPackage',
+      client: selectedClient,
+    };
+
+    setGeneratedLinkingCode(null);
+    setGeneratedCodeExpiresAt(null);
+    setSelectedClientId(null);
+
+    if (Platform.OS === 'android') {
+      setTimeout(() => {
+        finishPatientModalAction();
+      }, 400);
+    }
+  };
+
+  const handleCloseAssignPackage = () => {
+    const clientId = assigningPackageClient?.id;
+
+    setAssigningPackageClient(null);
+
+    if (clientId) {
+      setTimeout(() => {
+        setPackagesRevision((previous) => previous + 1);
+        setSelectedClientId(clientId);
+      }, 400);
+    }
+  };
 
  const closePatientDetail = () => {
   if (deletingClientId || restoringClientId) {
@@ -1220,15 +1348,106 @@ const handleRegenerateLinkingCode = (
   />
 </Pressable>
 
-                  <View style={styles.sectionCard}>
-                    <Text style={styles.sectionTitle}>
-                      Bonos y sesiones
-                    </Text>
+                  {/* BONOS Y SESIONES */}
 
-                    <Text style={styles.sectionDescription}>
-                      Próximamente: bonos asignados y
-                      sesiones disponibles.
-                    </Text>
+                  <View style={styles.packagesSection}>
+
+                    {packagesLoading ? (
+                      <View style={styles.sectionCard}>
+                        <ActivityIndicator
+                          size="small"
+                          color={colors.primary}
+                        />
+
+                        <Text style={styles.packagesMessage}>
+                          Consultando bonos del paciente...
+                        </Text>
+                      </View>
+                    ) : packagesError ? (
+                      <View style={styles.sectionCard}>
+                        <Text style={styles.sectionTitle}>
+                          Bonos y sesiones
+                        </Text>
+
+                        <Text style={styles.packagesError}>
+                          {packagesError}
+                        </Text>
+
+                        <Pressable
+                          style={styles.retryButton}
+                          onPress={() =>
+                            setPackagesRevision(
+                              (previous) => previous + 1
+                            )
+                          }
+                        >
+                          <Text style={styles.retryText}>
+                            Reintentar
+                          </Text>
+                        </Pressable>
+                      </View>
+                    ) : currentPatientPackages ? (
+                      <>
+                        <PatientSessionPackageSummary
+                          summary={currentPatientPackages.summary}
+                        />
+
+                        {currentPatientPackages.packages.length > 0 ? (
+                          <View style={styles.packagesList}>
+                            {currentPatientPackages.packages.map(
+                              (item) => (
+                                <PatientSessionPackageCard
+                                  key={item.id}
+                                  sessionPackage={item}
+                                  isNext={
+                                    item.id ===
+                                    currentPatientPackages.nextPackageId
+                                  }
+                                />
+                              )
+                            )}
+                          </View>
+                        ) : (
+                          <Text style={styles.packagesMessage}>
+                            Este paciente todavía no tiene bonos asignados.
+                          </Text>
+                        )}
+
+                        {selectedClient.status === 'active' ? (
+                          <Pressable
+                            style={styles.assignPackageButton}
+                            onPress={handleOpenAssignPackage}
+                          >
+                            <Ionicons
+                              name="add-circle-outline"
+                              size={22}
+                              color={colors.white}
+                            />
+
+                            <Text style={styles.assignPackageButtonText}>
+                              Asignar nuevo bono
+                            </Text>
+                          </Pressable>
+                        ) : (
+                          <Text style={styles.packagesMessage}>
+                            Activa el paciente para asignarle nuevos bonos.
+                          </Text>
+                        )}
+
+                        <PatientSessionPackageHistory
+                          key={`${currentPatientPackages.clientId}:${packagesRevision}`}
+                          clientId={currentPatientPackages.clientId}
+                          packages={currentPatientPackages.packages}
+                        />
+
+                      </>
+                    ) : (
+                      <ActivityIndicator
+                        size="small"
+                        color={colors.primary}
+                      />
+                    )}
+
                   </View>
 
                   <View style={styles.sectionCard}>
@@ -1400,6 +1619,18 @@ const handleRegenerateLinkingCode = (
         </ScrollView>
       </Modal>
 
+      {assigningPackageClient && (
+        <AssignPatientSessionPackageModal
+          key={assigningPackageClient.id}
+          clientId={assigningPackageClient.id}
+          patientName={getFullName(assigningPackageClient)}
+          onClose={handleCloseAssignPackage}
+          onCreated={() => {
+            handleCloseAssignPackage();
+          }}
+        />
+      )}
+
       <CreatePatientModal
         visible={createPatientVisible}
         onClose={() =>
@@ -1430,6 +1661,51 @@ const handleRegenerateLinkingCode = (
 }
 
 const styles = StyleSheet.create({
+
+  packagesSection: {
+    marginTop: 20,
+    marginBottom: 8,
+    gap: 14,
+  },
+
+  packagesList: {
+    gap: 12,
+  },
+
+  packagesMessage: {
+    fontFamily: 'PlusJakartaSans_400Regular',
+    fontSize: 13,
+    lineHeight: 20,
+    color: colors.textSecondary,
+    textAlign: 'center',
+    marginVertical: 8,
+  },
+
+  packagesError: {
+    fontFamily: 'PlusJakartaSans_400Regular',
+    fontSize: 13,
+    lineHeight: 20,
+    color: colors.error,
+    marginVertical: 10,
+  },
+
+  assignPackageButton: {
+    backgroundColor: colors.primary,
+    borderRadius: 14,
+    paddingVertical: 16,
+    paddingHorizontal: 18,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+  },
+
+  assignPackageButtonText: {
+    fontFamily: 'PlusJakartaSans_700Bold',
+    fontSize: 14,
+    color: colors.white,
+  },
+
   container: {
     flex: 1,
     backgroundColor: colors.background,

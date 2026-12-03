@@ -234,6 +234,8 @@ test("Serializa una cita completa correctamente", () => {
     clinicalEpisodeId: null,
     clinicalSessionId: null,
 
+    sessionPackageUsage: null,
+
     deleted: false,
     deletedAt: null,
     deletedBy: null,
@@ -786,5 +788,205 @@ test("Rechaza documento restringido inexistente", () => {
       createDocument({}, { exists: false })
     ),
     "failed-precondition"
+  );
+});
+
+
+// ==================================================
+// SERIALIZACION DEL CONSUMO DE BONOS
+// ==================================================
+
+const validPackageUsage = {
+  packageId: "package-001",
+  movementId: "movement-001",
+  consumedAt: UPDATED_TIMESTAMP,
+  consumedBy: "owner-001",
+};
+
+test("Cita antigua devuelve consumo nulo", () => {
+
+  const result =
+    serializeFullCenterAppointment(
+      createDocument()
+    );
+
+  assert.equal(
+    result.sessionPackageUsage,
+    null
+  );
+});
+
+test("Cita con consumo nulo mantiene compatibilidad", () => {
+
+  const result =
+    serializeFullCenterAppointment(
+      createDocument({
+        sessionPackageUsage: null,
+      })
+    );
+
+  assert.equal(
+    result.sessionPackageUsage,
+    null
+  );
+});
+
+test("Serializa consumo de una cita finalizada", () => {
+
+  const result =
+    serializeFullCenterAppointment(
+      createDocument({
+        status: "completed",
+        sessionPackageUsage: validPackageUsage,
+      })
+    );
+
+  assert.deepEqual(
+    result.sessionPackageUsage,
+    {
+      packageId: "package-001",
+      movementId: "movement-001",
+      consumedAt: UPDATED_AT,
+      consumedBy: "owner-001",
+      refund: null,
+    }
+  );
+});
+
+test("Serializa consumo de una cita cancelada", () => {
+
+  const result =
+    serializeFullCenterAppointment(
+      createDocument({
+        status: "cancelled",
+        cancelledAt: UPDATED_TIMESTAMP,
+        cancelledBy: "owner-001",
+        sessionPackageUsage: validPackageUsage,
+      })
+    );
+
+  assert.equal(
+    result.sessionPackageUsage.packageId,
+    "package-001"
+  );
+});
+
+test("Serializa consumo de un paciente no presentado", () => {
+
+  const result =
+    serializeFullCenterAppointment(
+      createDocument({
+        status: "no_show",
+        sessionPackageUsage: validPackageUsage,
+      })
+    );
+
+  assert.equal(
+    result.sessionPackageUsage.movementId,
+    "movement-001"
+  );
+});
+
+for (const status of [
+  "pending",
+  "confirmed",
+  "in_progress",
+]) {
+
+  test(`Rechaza consumo almacenado en estado ${status}`, () => {
+
+    assertErrorCode(
+      () => serializeFullCenterAppointment(
+        createDocument({
+          status,
+          sessionPackageUsage: validPackageUsage,
+        })
+      ),
+      "failed-precondition"
+    );
+  });
+}
+
+[
+  true,
+  123,
+  [],
+  {},
+  {
+    ...validPackageUsage,
+    packageId: "",
+  },
+  {
+    ...validPackageUsage,
+    movementId: null,
+  },
+  {
+    ...validPackageUsage,
+    consumedAt: null,
+  },
+  {
+    ...validPackageUsage,
+    consumedAt: UPDATED_AT,
+  },
+  {
+    ...validPackageUsage,
+    consumedBy: "",
+  },
+].forEach((value, index) => {
+
+  test(`Rechaza consumo almacenado inválido ${index + 1}`, () => {
+
+    assertErrorCode(
+      () => serializeFullCenterAppointment(
+        createDocument({
+          status: "completed",
+          sessionPackageUsage: value,
+        })
+      ),
+      "failed-precondition"
+    );
+  });
+});
+
+test("No expone campos privados adicionales del consumo", () => {
+
+  const result =
+    serializeFullCenterAppointment(
+      createDocument({
+        status: "completed",
+        sessionPackageUsage: {
+          ...validPackageUsage,
+          privateToken: "private-token",
+        },
+      })
+    );
+
+  assert.equal(
+    Object.hasOwn(
+      result.sessionPackageUsage,
+      "privateToken"
+    ),
+    false
+  );
+});
+
+test("La cita restringida no expone datos del bono", () => {
+
+  const result =
+    serializeRestrictedCenterAppointment(
+      createDocument({
+        status: "completed",
+        sessionPackageUsage: validPackageUsage,
+      })
+    );
+
+  assert.ok(result);
+
+  assert.equal(
+    Object.hasOwn(
+      result,
+      "sessionPackageUsage"
+    ),
+    false
   );
 });

@@ -13,6 +13,7 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 
@@ -40,6 +41,11 @@ import {
 } from '../../../services/centerAppointments';
 
 import {
+  getPatientSessionPackages,
+  refundAppointmentSessionPackage,
+} from '../../../services/sessionPackages';
+
+import {
   formatCenterDate,
   getCenterTodayISO,
   addDaysToDateISO,
@@ -61,6 +67,20 @@ type Props = {
 };
 
 type ActionIcon = keyof typeof Ionicons.glyphMap;
+
+type PackageDecisionStatus =
+  | 'completed'
+  | 'cancelled'
+  | 'no_show';
+
+type PackageDecision = {
+  status: PackageDecisionStatus;
+  title: string;
+  message: string;
+  remainingSessions: number | null;
+  loading: boolean;
+  error: string | null;
+};
 
 // ==================================================
 // UTILIDADES
@@ -108,6 +128,23 @@ export default function AppointmentDetailModal({
   );
 
   const [busy, setBusy] = useState(false);
+
+  const packageDecisionRef =
+    useRef(false);
+
+  const packageRequestRef =
+    useRef(0);
+
+  const [packageDecision, setPackageDecision] =
+    useState<PackageDecision | null>(null);
+
+  const refundDecisionRef = useRef(false);
+
+  const [refundDecision, setRefundDecision] =
+    useState(false);
+
+  const [refundReason, setRefundReason] =
+    useState('');
 
   const [error, setError] =
     useState<string | null>(null);
@@ -216,9 +253,29 @@ export default function AppointmentDetailModal({
     appointment.status === 'confirmed' &&
     hasEnded;
 
+  const packageUsage =
+    appointment.sessionPackageUsage;
+
+  const packageRefund =
+    packageUsage?.refund ?? null;
+
+  const hasPackageUsage =
+    packageUsage != null;
+
+  const canRefundPackage =
+    !appointment.deleted &&
+    packageUsage != null &&
+    packageRefund === null &&
+    (
+      appointment.status === 'completed' ||
+      appointment.status === 'cancelled' ||
+      appointment.status === 'no_show'
+    );
+
   const canDelete =
     !appointment.deleted &&
     !hasClinicalLinks &&
+    !hasPackageUsage &&
     (
       appointment.status === 'pending' ||
       appointment.status === 'confirmed' ||
@@ -232,9 +289,41 @@ export default function AppointmentDetailModal({
   // CERRAR PANEL
   // ==================================================
 
+  function closePackageDecision() {
+
+    packageRequestRef.current += 1;
+    packageDecisionRef.current = false;
+
+    setPackageDecision(null);
+    setError(null);
+  }
+
+  function closeRefundDecision() {
+
+    if (operationRef.current) {
+      return;
+    }
+
+    refundDecisionRef.current = false;
+
+    setRefundDecision(false);
+    setRefundReason('');
+    setError(null);
+  }
+
   function requestClose() {
 
     if (operationRef.current) {
+      return;
+    }
+
+    if (packageDecisionRef.current) {
+      closePackageDecision();
+      return;
+    }
+
+    if (refundDecisionRef.current) {
+      closeRefundDecision();
       return;
     }
 
@@ -295,6 +384,132 @@ export default function AppointmentDetailModal({
   // CAMBIAR ESTADO
   // ==================================================
 
+  async function loadPackageDecision(
+    status: PackageDecisionStatus,
+    title: string,
+    message: string
+  ) {
+
+    if (
+      operationRef.current ||
+      !mountedRef.current ||
+      !foregroundRef.current
+    ) {
+      return;
+    }
+
+    packageDecisionRef.current = true;
+
+    const requestId =
+      ++packageRequestRef.current;
+
+    setError(null);
+
+    setPackageDecision({
+      status,
+      title,
+      message,
+      remainingSessions: null,
+      loading: true,
+      error: null,
+    });
+
+    try {
+
+      const result =
+        await getPatientSessionPackages(
+          appointment.clientId
+        );
+
+      if (
+        !mountedRef.current ||
+        !foregroundRef.current ||
+        requestId !== packageRequestRef.current
+      ) {
+        return;
+      }
+
+      setPackageDecision({
+        status,
+        title,
+        message,
+        remainingSessions:
+          result.summary.remainingSessions,
+        loading: false,
+        error: null,
+      });
+
+    } catch (packageError) {
+
+      if (
+        !mountedRef.current ||
+        !foregroundRef.current ||
+        requestId !== packageRequestRef.current
+      ) {
+        return;
+      }
+
+      setPackageDecision({
+        status,
+        title,
+        message,
+        remainingSessions: null,
+        loading: false,
+        error: getErrorMessage(packageError),
+      });
+    }
+  }
+
+  function confirmPackageDecision(
+    consumeSessionPackage: boolean
+  ) {
+
+    if (
+      !packageDecision ||
+      !packageDecisionRef.current ||
+      packageDecision.loading ||
+      operationRef.current ||
+      !mountedRef.current ||
+      !foregroundRef.current
+    ) {
+      return;
+    }
+
+    if (
+      consumeSessionPackage &&
+      (
+        packageDecision.error !== null ||
+        packageDecision.remainingSessions === null ||
+        packageDecision.remainingSessions <= 0
+      )
+    ) {
+      return;
+    }
+
+    const status = packageDecision.status;
+
+    const allowed =
+      (status === 'completed' && canComplete) ||
+      (status === 'cancelled' && canCancel) ||
+      (status === 'no_show' && canMarkNoShow);
+
+    if (!allowed) {
+      setError(
+        'Esta acción ya no está disponible para la cita.'
+      );
+      return;
+    }
+
+    void executeOperation(() =>
+      setCenterAppointmentStatus({
+        appointmentId: appointment.id,
+        status,
+        expectedVersion: appointment.version,
+        consumeSessionPackage,
+      })
+    );
+  }
+
   function requestStatusChange(
     status: AppointmentStatus,
     title: string,
@@ -302,7 +517,28 @@ export default function AppointmentDetailModal({
     destructive = false
   ) {
 
-    if (operationRef.current) {
+    if (
+      operationRef.current ||
+      packageDecisionRef.current ||
+      refundDecisionRef.current ||
+      !mountedRef.current ||
+      !foregroundRef.current
+    ) {
+      return;
+    }
+
+    if (
+      status === 'completed' ||
+      status === 'cancelled' ||
+      status === 'no_show'
+    ) {
+
+      void loadPackageDecision(
+        status,
+        title,
+        message
+      );
+
       return;
     }
 
@@ -326,12 +562,78 @@ export default function AppointmentDetailModal({
               setCenterAppointmentStatus({
                 appointmentId: appointment.id,
                 status,
+                expectedVersion: appointment.version,
               })
             );
 
           },
         },
       ]
+    );
+  }
+
+  // ==================================================
+  // DEVOLVER SESION AL BONO
+  // ==================================================
+
+  function requestPackageRefund() {
+
+    if (
+      !canRefundPackage ||
+      operationRef.current ||
+      packageDecisionRef.current ||
+      refundDecisionRef.current ||
+      !mountedRef.current ||
+      !foregroundRef.current
+    ) {
+      return;
+    }
+
+    refundDecisionRef.current = true;
+
+    setRefundReason('');
+    setError(null);
+    setRefundDecision(true);
+  }
+
+  function confirmPackageRefund() {
+
+    if (
+      !canRefundPackage ||
+      !packageUsage ||
+      !refundDecisionRef.current ||
+      operationRef.current ||
+      !mountedRef.current ||
+      !foregroundRef.current
+    ) {
+      return;
+    }
+
+    const reason = refundReason.trim();
+
+    if (
+      reason.length === 0 ||
+      reason.length > 300
+    ) {
+
+      setError(
+        'Introduce un motivo de devolución válido.'
+      );
+
+      return;
+    }
+
+    void executeOperation(() =>
+      refundAppointmentSessionPackage({
+        appointmentId: appointment.id,
+
+        expectedVersion: appointment.version,
+
+        expectedMovementId:
+          packageUsage.movementId,
+
+        reason,
+      })
     );
   }
 
@@ -437,6 +739,7 @@ export default function AppointmentDetailModal({
             style={styles.scroll}
             contentContainerStyle={styles.content}
             showsVerticalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
           >
 
             {/* PACIENTE Y ESTADO */}
@@ -619,13 +922,330 @@ export default function AppointmentDetailModal({
 
             )}
 
+            {/* CONSUMO Y DEVOLUCION DE BONO */}
+
+            {packageUsage && (
+
+              <View style={styles.packageDecisionCard}>
+
+                <View style={styles.noticeCard}>
+
+                  <Ionicons
+                    name={
+                      packageRefund
+                        ? 'refresh-circle-outline'
+                        : 'checkmark-circle-outline'
+                    }
+                    size={25}
+                    color={colors.secondary}
+                  />
+
+                  <View style={styles.flex}>
+
+                    <Text style={styles.sectionTitle}>
+                      {packageRefund
+                        ? 'Sesión devuelta al bono'
+                        : 'Sesión descontada del bono'}
+                    </Text>
+
+                    <Text style={styles.mutedText}>
+                      {packageRefund
+                        ? 'Se ha recuperado una sesión en el bono original del paciente.'
+                        : 'Esta cita tiene una sesión de bono consumida.'}
+                    </Text>
+
+                  </View>
+
+                </View>
+
+                <InfoRow
+                  icon="calendar-outline"
+                  label="Fecha de consumo"
+                  value={
+                    new Date(
+                      packageUsage.consumedAt
+                    ).toLocaleString('es-ES', {
+                      timeZone: APPOINTMENT_TIMEZONE,
+                    })
+                  }
+                />
+
+                {packageRefund && (
+
+                  <>
+
+                    <InfoRow
+                      icon="calendar-outline"
+                      label="Fecha de devolución"
+                      value={
+                        new Date(
+                          packageRefund.refundedAt
+                        ).toLocaleString('es-ES', {
+                          timeZone: APPOINTMENT_TIMEZONE,
+                        })
+                      }
+                    />
+
+                    <View style={styles.flex}>
+
+                      <Text style={styles.infoLabel}>
+                        Motivo de la devolución
+                      </Text>
+
+                      <Text style={styles.notesText}>
+                        {packageRefund.reason}
+                      </Text>
+
+                    </View>
+
+                  </>
+
+                )}
+
+                <Text style={styles.mutedText}>
+                  Esta cita conserva su historial de
+                  movimientos del bono y está protegida
+                  frente a la eliminación.
+                </Text>
+
+                {canRefundPackage &&
+                  !refundDecision && (
+
+                    <ActionButton
+                      icon="return-down-back-outline"
+                      label="Devolver sesión al bono"
+                      disabled={busy}
+                      onPress={requestPackageRefund}
+                    />
+
+                )}
+
+              </View>
+
+            )}
+
+            {/* CONFIRMACION DE DEVOLUCION */}
+
+            {refundDecision && canRefundPackage && (
+
+              <View style={styles.packageDecisionCard}>
+
+                <Text style={styles.sectionTitle}>
+                  Devolver sesión al bono
+                </Text>
+
+                <Text style={styles.notesText}>
+                  Se recuperará una sesión en el bono
+                  original del paciente.
+                </Text>
+
+                <Text style={styles.mutedText}>
+                  Esta operación no modifica el estado
+                  ni el precio de la cita y no supone
+                  una devolución económica.
+                </Text>
+
+                <View style={styles.packageBalanceCard}>
+
+                  <Text style={styles.mutedText}>
+                    Sesiones que se recuperarán
+                  </Text>
+
+                  <Text style={styles.packageBalanceValue}>
+                    +1
+                  </Text>
+
+                </View>
+
+                <Text style={styles.sectionTitle}>
+                  Motivo de la devolución *
+                </Text>
+
+                <TextInput
+                  accessibilityLabel="Motivo de la devolución"
+                  style={styles.refundReasonInput}
+                  value={refundReason}
+                  onChangeText={setRefundReason}
+                  placeholder="Introduce el motivo..."
+                  placeholderTextColor={colors.textMuted}
+                  multiline
+                  maxLength={300}
+                  editable={!busy}
+                  textAlignVertical="top"
+                />
+
+                <Text style={styles.mutedText}>
+                  {refundReason.length}/300 caracteres
+                </Text>
+
+                <ActionButton
+                  icon="checkmark-circle-outline"
+                  label="Confirmar devolución"
+                  disabled={
+                    busy ||
+                    refundReason.trim().length === 0
+                  }
+                  onPress={confirmPackageRefund}
+                />
+
+                <ActionButton
+                  icon="arrow-back-outline"
+                  label="Volver"
+                  disabled={busy}
+                  onPress={closeRefundDecision}
+                />
+
+              </View>
+
+            )}
+
+            {/* DECISIÓN DE CONSUMO */}
+
+            {packageDecision && (
+
+              <View style={styles.packageDecisionCard}>
+
+                <Text style={styles.sectionTitle}>
+                  {packageDecision.title}
+                </Text>
+
+                <Text style={styles.notesText}>
+                  {packageDecision.message}
+                </Text>
+
+                {packageDecision.loading && (
+
+                  <View style={styles.packageBalanceCard}>
+
+                    <ActivityIndicator
+                      color={colors.primary}
+                    />
+
+                    <Text style={styles.mutedText}>
+                      Consultando bonos del paciente...
+                    </Text>
+
+                  </View>
+
+                )}
+
+                {packageDecision.error && (
+
+                  <View style={styles.errorCard}>
+
+                    <Text style={styles.errorText}>
+                      No se ha podido consultar el saldo.
+                    </Text>
+
+                    <Text style={styles.errorText}>
+                      {packageDecision.error}
+                    </Text>
+
+                    <ActionButton
+                      icon="refresh-outline"
+                      label="Volver a consultar"
+                      disabled={busy}
+                      onPress={() => {
+
+                        void loadPackageDecision(
+                          packageDecision.status,
+                          packageDecision.title,
+                          packageDecision.message
+                        );
+
+                      }}
+                    />
+
+                  </View>
+
+                )}
+
+                {packageDecision.remainingSessions !== null && (
+
+                  <View style={styles.packageBalanceCard}>
+
+                    <Text style={styles.mutedText}>
+                      Sesiones disponibles
+                    </Text>
+
+                    <Text style={styles.packageBalanceValue}>
+                      {packageDecision.remainingSessions}
+                    </Text>
+
+                    <Text style={styles.notesText}>
+                      {packageDecision.remainingSessions > 0
+                        ? 'Puedes elegir si quieres descontar una sesión del bono.'
+                        : 'El paciente no tiene sesiones de bono disponibles.'}
+                    </Text>
+
+                  </View>
+
+                )}
+
+                {!packageDecision.loading && (
+
+                  <>
+
+                    <ActionButton
+                      icon="checkmark-circle-outline"
+                      label="Confirmar sin descontar bono"
+                      disabled={busy}
+                      onPress={() =>
+                        confirmPackageDecision(false)
+                      }
+                    />
+
+                    {packageDecision.remainingSessions !== null &&
+                      packageDecision.remainingSessions > 0 &&
+                      !packageDecision.error && (
+
+                        <>
+
+                          <ActionButton
+                            icon="remove-circle-outline"
+                            label="Confirmar y descontar 1 sesión"
+                            disabled={busy}
+                            onPress={() =>
+                              confirmPackageDecision(true)
+                            }
+                          />
+
+                          <Text style={styles.mutedText}>
+                            Saldo después del consumo:{' '}
+                            {packageDecision.remainingSessions - 1}
+                            {' '}sesiones.
+                          </Text>
+
+                        </>
+
+                    )}
+
+                  </>
+
+                )}
+
+                <ActionButton
+                  icon="arrow-back-outline"
+                  label="Volver"
+                  disabled={busy}
+                  onPress={closePackageDecision}
+                />
+
+              </View>
+
+            )}
+
             {/* ACCIONES */}
 
-            <Text style={styles.sectionTitle}>
-              Gestionar cita
-            </Text>
+            {!packageDecision && !refundDecision && (
 
-            <View style={styles.actionList}>
+              <>
+
+                <Text style={styles.sectionTitle}>
+                  Gestionar cita
+                </Text>
+
+                <View style={styles.actionList}>
 
               {canEdit && (
 
@@ -761,7 +1381,11 @@ export default function AppointmentDetailModal({
 
               )}
 
-            </View>
+                </View>
+
+              </>
+
+            )}
 
             {busy && (
 
@@ -1063,6 +1687,41 @@ const styles = StyleSheet.create({
     padding: 15,
     borderRadius: 14,
     backgroundColor: colors.secondaryContainer,
+  },
+
+  packageDecisionCard: {
+    padding: 16,
+    gap: 14,
+    backgroundColor: colors.surface,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: colors.surfaceBorder,
+  },
+
+  refundReasonInput: {
+    minHeight: 105,
+    padding: 14,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.surfaceBorder,
+    backgroundColor: colors.surfaceMuted,
+    color: colors.text,
+    fontSize: 14,
+    lineHeight: 21,
+  },
+
+  packageBalanceCard: {
+    padding: 16,
+    gap: 8,
+    alignItems: 'center',
+    backgroundColor: colors.secondaryContainer,
+    borderRadius: 14,
+  },
+
+  packageBalanceValue: {
+    fontFamily: 'PlusJakartaSans_700Bold',
+    fontSize: 32,
+    color: colors.secondary,
   },
 
   actionList: {

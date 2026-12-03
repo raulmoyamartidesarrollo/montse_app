@@ -107,6 +107,25 @@ export interface AppointmentTimeRange {
 // CITA DEL CENTRO
 // ==================================================
 
+export interface AppointmentSessionPackageRefund {
+  movementId: string;
+
+  refundedAt: string;
+  refundedBy: string;
+
+  reason: string;
+}
+
+export interface AppointmentSessionPackageUsage {
+  packageId: string;
+  movementId: string;
+
+  consumedAt: string;
+  consumedBy: string;
+
+  refund: AppointmentSessionPackageRefund | null;
+}
+
 export interface CenterAppointment
   extends AppointmentTimeRange {
 
@@ -139,6 +158,10 @@ export interface CenterAppointment
   // Vinculación clínica.
   clinicalEpisodeId: string | null;
   clinicalSessionId: string | null;
+
+  // Consumo de una sesión del bono.
+  sessionPackageUsage:
+    AppointmentSessionPackageUsage | null;
 
   // Eliminación lógica.
   deleted: boolean;
@@ -419,6 +442,12 @@ export interface UpdateCenterAppointmentResponse {
 export interface SetCenterAppointmentStatusInput {
   appointmentId: string;
   status: AppointmentStatus;
+
+  // Solo consumir cuando el administrador lo elija.
+  consumeSessionPackage?: boolean;
+
+  // Versión original de la cita.
+  expectedVersion?: string;
 }
 
 export interface SetCenterAppointmentStatusResponse {

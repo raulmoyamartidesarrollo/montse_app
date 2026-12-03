@@ -9848,3 +9848,271 @@ export const updateCenterAppointmentSeries = onCall(
     );
   }
 );
+
+
+// ==================================================
+// CONSULTAR BONOS DE UN PACIENTE
+// ==================================================
+
+export const getPatientSessionPackages = onCall(
+  {
+    region: "europe-west1",
+    enforceAppCheck: false,
+  },
+  async (request) => {
+
+    if (!request.auth) {
+      throw new HttpsError(
+        "unauthenticated",
+        "Debes iniciar sesión."
+      );
+    }
+
+    const uid = request.auth.uid;
+
+    const userRecord =
+      await getAuth().getUser(uid);
+
+    if (userRecord.disabled) {
+      throw new HttpsError(
+        "permission-denied",
+        "La cuenta está deshabilitada."
+      );
+    }
+
+    const {
+      validateGetSessionPackagesInput,
+    } = await import(
+      "./sessionPackages/sessionPackageValidation.js"
+    );
+
+    const {
+      getPatientSessionPackages: queryPackages,
+    } = await import(
+      "./sessionPackages/sessionPackageQuery.js"
+    );
+
+    const input =
+      validateGetSessionPackagesInput(
+        request.data
+      );
+
+    const userRef = db
+      .collection("users")
+      .doc(uid);
+
+    const centerRef = db
+      .collection("centers")
+      .doc(CENTER_ID);
+
+    return db.runTransaction(
+      async (transaction) =>
+        queryPackages(
+          transaction,
+          centerRef,
+          userRef,
+          uid,
+          CENTER_ID,
+          input
+        )
+    );
+  }
+);
+
+
+// ==================================================
+// ASIGNAR BONO PAGADO A UN PACIENTE
+// ==================================================
+
+export const createPatientSessionPackage = onCall(
+  {
+    region: "europe-west1",
+    enforceAppCheck: false,
+  },
+  async (request) => {
+
+    if (!request.auth) {
+      throw new HttpsError(
+        "unauthenticated",
+        "Debes iniciar sesión."
+      );
+    }
+
+    const uid = request.auth.uid;
+
+    const userRecord =
+      await getAuth().getUser(uid);
+
+    if (userRecord.disabled) {
+      throw new HttpsError(
+        "permission-denied",
+        "La cuenta está deshabilitada."
+      );
+    }
+
+    const {
+      validateCreateSessionPackageInput,
+    } = await import(
+      "./sessionPackages/sessionPackageValidation.js"
+    );
+
+    const {
+      createSessionPackage,
+    } = await import(
+      "./sessionPackages/sessionPackageCreation.js"
+    );
+
+    const input =
+      validateCreateSessionPackageInput(
+        request.data
+      );
+
+    const userRef = db
+      .collection("users")
+      .doc(uid);
+
+    const centerRef = db
+      .collection("centers")
+      .doc(CENTER_ID);
+
+    return db.runTransaction(
+      async (transaction) =>
+        createSessionPackage(
+          transaction,
+          centerRef,
+          userRef,
+          uid,
+          CENTER_ID,
+          input
+        )
+    );
+  }
+);
+
+
+
+// ==================================================
+// DEVOLVER SESIÓN DE BONO ASOCIADA A UNA CITA
+// ==================================================
+
+export const refundAppointmentSessionPackage = onCall(
+  {
+    region: "europe-west1",
+    enforceAppCheck: false,
+  },
+  async (request) => {
+
+    if (!request.auth) {
+      throw new HttpsError(
+        "unauthenticated",
+        "Debes iniciar sesión."
+      );
+    }
+
+    const uid = request.auth.uid;
+
+    const userRecord =
+      await getAuth().getUser(uid);
+
+    if (userRecord.disabled) {
+      throw new HttpsError(
+        "permission-denied",
+        "La cuenta está deshabilitada."
+      );
+    }
+
+    const {
+      validateRefundAppointmentSessionPackageInput,
+    } = await import(
+      "./sessionPackages/sessionPackageValidation.js"
+    );
+
+    const {
+      refundAppointmentSessionPackage: refundAppointment,
+    } = await import(
+      "./appointments/appointmentSessionPackageRefund.js"
+    );
+
+    const input =
+      validateRefundAppointmentSessionPackageInput(
+        request.data
+      );
+
+    const userRef = db
+      .collection("users")
+      .doc(uid);
+
+    const centerRef = db
+      .collection("centers")
+      .doc(CENTER_ID);
+
+    return db.runTransaction(
+      async (transaction) =>
+        refundAppointment(
+          transaction,
+          centerRef,
+          userRef,
+          uid,
+          CENTER_ID,
+          input
+        )
+    );
+  }
+);
+
+
+/* ==================================================
+ * CONSULTAR HISTORIAL DE MOVIMIENTOS DE BONOS
+ * ================================================== */
+
+export const getPatientSessionPackageMovements = onCall(
+  {
+    region: "europe-west1",
+    enforceAppCheck: false,
+  },
+  async (request) => {
+
+    if (!request.auth) {
+      throw new HttpsError(
+        "unauthenticated",
+        "Debes iniciar sesión."
+      );
+    }
+
+    const uid = request.auth.uid;
+
+    const authUser =
+      await getAuth().getUser(uid);
+
+    if (authUser.disabled) {
+      throw new HttpsError(
+        "permission-denied",
+        "El usuario está deshabilitado."
+      );
+    }
+
+    const {
+      getPatientSessionPackageMovements: queryMovements,
+    } = await import(
+      "./sessionPackages/sessionPackageMovementQuery.js"
+    );
+
+    const userRef =
+      db.collection("users").doc(uid);
+
+    const centerRef =
+      db.collection("centers").doc(CENTER_ID);
+
+    return db.runTransaction(
+      (transaction) =>
+        queryMovements(
+          transaction,
+          centerRef,
+          userRef,
+          uid,
+          CENTER_ID,
+          request.data
+        )
+    );
+  }
+);

@@ -26,6 +26,25 @@ export interface CenterAppointmentDateRange {
   endTime: string;
 }
 
+export interface SerializedAppointmentSessionPackageRefund {
+  movementId: string;
+
+  refundedAt: string;
+  refundedBy: string;
+
+  reason: string;
+}
+
+export interface SerializedAppointmentSessionPackageUsage {
+  packageId: string;
+  movementId: string;
+
+  consumedAt: string;
+  consumedBy: string;
+
+  refund: SerializedAppointmentSessionPackageRefund | null;
+}
+
 export interface FullCenterAppointment
   extends CenterAppointmentDateRange {
 
@@ -54,6 +73,9 @@ export interface FullCenterAppointment
 
   clinicalEpisodeId: string | null;
   clinicalSessionId: string | null;
+
+  sessionPackageUsage:
+    SerializedAppointmentSessionPackageUsage | null;
 
   deleted: boolean;
   deletedAt: string | null;
@@ -190,6 +212,167 @@ export function serializeAppointmentTimestamp(
   }
 
   return value.toDate().toISOString();
+}
+
+// ==================================================
+// SERIALIZAR DEVOLUCIÓN DE BONO
+// ==================================================
+
+export function serializeAppointmentSessionPackageRefund(
+  value: unknown,
+  originalMovementId: string,
+  consumedAt: Timestamp
+): SerializedAppointmentSessionPackageRefund | null {
+
+  if (value === undefined || value === null) {
+    return null;
+  }
+
+  if (
+    typeof value !== "object" ||
+    Array.isArray(value)
+  ) {
+    throw new HttpsError(
+      "failed-precondition",
+      "La devolución del bono no es válida."
+    );
+  }
+
+  const refund =
+    value as Record<string, unknown>;
+
+  const movementId =
+    validateAppointmentDocumentId(
+      refund.movementId
+    );
+
+  const refundedAt =
+    serializeAppointmentTimestamp(
+      refund.refundedAt
+    );
+
+  const refundedBy =
+    validateAuditUserId(
+      refund.refundedBy
+    );
+
+  const reason =
+    validateRequiredText(
+      refund.reason,
+      300
+    );
+
+  const refundTimestamp =
+    refund.refundedAt;
+
+  if (
+    movementId === originalMovementId ||
+    refundedAt === null ||
+    !(refundTimestamp instanceof Timestamp) ||
+    refundTimestamp.seconds < consumedAt.seconds ||
+    (
+      refundTimestamp.seconds === consumedAt.seconds &&
+      refundTimestamp.nanoseconds < consumedAt.nanoseconds
+    )
+  ) {
+    throw new HttpsError(
+      "failed-precondition",
+      "La devolución del bono es inconsistente."
+    );
+  }
+
+  return {
+    movementId,
+    refundedAt,
+    refundedBy,
+    reason,
+  };
+}
+
+// ==================================================
+// SERIALIZAR CONSUMO DE BONO
+// ==================================================
+
+export function serializeAppointmentSessionPackageUsage(
+  value: unknown
+): SerializedAppointmentSessionPackageUsage | null {
+
+  // Compatibilidad con citas anteriores.
+
+  if (value === undefined || value === null) {
+    return null;
+  }
+
+  try {
+
+    if (
+      typeof value !== "object" ||
+      Array.isArray(value)
+    ) {
+      throw new Error(
+        "El consumo del bono no es válido."
+      );
+    }
+
+    const usage =
+      value as Record<string, unknown>;
+
+    const packageId =
+      validateAppointmentDocumentId(
+        usage.packageId
+      );
+
+    const movementId =
+      validateAppointmentDocumentId(
+        usage.movementId
+      );
+
+    const consumedAt =
+      serializeAppointmentTimestamp(
+        usage.consumedAt
+      );
+
+    const consumedBy =
+      validateAuditUserId(
+        usage.consumedBy
+      );
+
+    if (consumedAt === null) {
+      throw new Error(
+        "Falta la fecha del consumo."
+      );
+    }
+
+    const consumedTimestamp =
+      usage.consumedAt;
+
+    if (!(consumedTimestamp instanceof Timestamp)) {
+      throw new Error(
+        "La fecha del consumo no es válida."
+      );
+    }
+
+    const refund =
+      serializeAppointmentSessionPackageRefund(
+        usage.refund,
+        movementId,
+        consumedTimestamp
+      );
+
+    return {
+      packageId,
+      movementId,
+      consumedAt,
+      consumedBy,
+      refund,
+    };
+
+  } catch {
+    throw new HttpsError(
+      "failed-precondition",
+      "El consumo del bono asociado a la cita no es válido."
+    );
+  }
 }
 
 // ==================================================
@@ -370,6 +553,26 @@ export function serializeFullCenterAppointment(
     }
 
     // ------------------------------------------------
+    // CONSUMO DE BONO
+    // ------------------------------------------------
+
+    const sessionPackageUsage =
+      serializeAppointmentSessionPackageUsage(
+        data.sessionPackageUsage
+      );
+
+    if (
+      sessionPackageUsage !== null &&
+      occupancy.status !== "completed" &&
+      occupancy.status !== "cancelled" &&
+      occupancy.status !== "no_show"
+    ) {
+      throw new Error(
+        "El estado de la cita no permite un consumo de bono."
+      );
+    }
+
+    // ------------------------------------------------
     // ELIMINACIÓN
     // ------------------------------------------------
 
@@ -526,6 +729,8 @@ export function serializeFullCenterAppointment(
 
       clinicalEpisodeId,
       clinicalSessionId,
+
+      sessionPackageUsage,
 
       deleted: occupancy.deleted,
       deletedAt,

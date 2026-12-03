@@ -179,6 +179,93 @@ function isValidPreviewSummary(
 // CONSULTAR CITAS
 // ==================================================
 
+function isValidAppointmentPackageUsage(
+  value: unknown
+): boolean {
+
+  // Compatibilidad con versiones anteriores del backend.
+
+  if (value === undefined || value === null) {
+    return true;
+  }
+
+  if (
+    typeof value !== 'object' ||
+    Array.isArray(value)
+  ) {
+    return false;
+  }
+
+  const usage =
+    value as Record<string, unknown>;
+
+  const isValidId = (id: unknown): boolean =>
+    typeof id === 'string' &&
+    /^[a-zA-Z0-9_-]{1,128}$/.test(id) &&
+    !/^__.*__$/.test(id);
+
+  const isValidAuditUserId = (
+    id: unknown
+  ): boolean =>
+    typeof id === 'string' &&
+    id.length > 0 &&
+    id.length <= 128 &&
+    id.trim() === id;
+
+  const allowedKeys = [
+    'packageId',
+    'movementId',
+    'consumedAt',
+    'consumedBy',
+    'refund',
+  ];
+
+  if (
+    !Object.keys(usage).every(
+      (key) => allowedKeys.includes(key)
+    ) ||
+    !isValidId(usage.packageId) ||
+    !isValidId(usage.movementId) ||
+    typeof usage.consumedAt !== 'string' ||
+    !Number.isFinite(Date.parse(usage.consumedAt)) ||
+    !isValidAuditUserId(usage.consumedBy)
+  ) {
+    return false;
+  }
+
+  if (
+    usage.refund === undefined ||
+    usage.refund === null
+  ) {
+    return true;
+  }
+
+  if (
+    typeof usage.refund !== 'object' ||
+    Array.isArray(usage.refund)
+  ) {
+    return false;
+  }
+
+  const refund =
+    usage.refund as Record<string, unknown>;
+
+  return (
+    Object.keys(refund).length === 4 &&
+    isValidId(refund.movementId) &&
+    refund.movementId !== usage.movementId &&
+    typeof refund.refundedAt === 'string' &&
+    Number.isFinite(Date.parse(refund.refundedAt)) &&
+    Date.parse(refund.refundedAt) >=
+      Date.parse(usage.consumedAt) &&
+    isValidAuditUserId(refund.refundedBy) &&
+    typeof refund.reason === 'string' &&
+    refund.reason.trim() === refund.reason &&
+    refund.reason.length > 0 &&
+    refund.reason.length <= 300
+  );
+}
+
 export async function getCenterAppointments(
   input: GetCenterAppointmentsInput
 ): Promise<GetCenterAppointmentsResponse> {
@@ -215,7 +302,21 @@ export async function getCenterAppointments(
         typeof appointment.startTime === 'string' &&
         typeof appointment.endTime === 'string' &&
         appointment.durationMinutes ===
-          APPOINTMENT_DURATION_MINUTES
+          APPOINTMENT_DURATION_MINUTES &&
+        (
+          appointment.visibility === 'restricted' ||
+          (
+            isValidAppointmentPackageUsage(
+              appointment.sessionPackageUsage
+            ) &&
+            (
+              appointment.sessionPackageUsage == null ||
+              appointment.status === 'completed' ||
+              appointment.status === 'cancelled' ||
+              appointment.status === 'no_show'
+            )
+          )
+        )
     )
   ) {
     throw new Error(
@@ -243,7 +344,19 @@ export async function getCenterAppointments(
           };
         }
 
-        return appointment;
+        return {
+          ...appointment,
+          sessionPackageUsage:
+            appointment.sessionPackageUsage == null
+              ? null
+              : {
+                  ...appointment.sessionPackageUsage,
+
+                  refund:
+                    appointment.sessionPackageUsage.refund ??
+                    null,
+                },
+        };
       }
     ),
   };
