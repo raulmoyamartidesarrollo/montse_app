@@ -156,13 +156,12 @@ export function validateAppointmentPreviewInput(
 // PREVISUALIZAR CITA
 // ==================================================
 
-export async function previewAppointment(
-  transaction: FirebaseFirestore.Transaction,
-  centerRef: FirebaseFirestore.DocumentReference,
-  centerSnapshot: FirebaseFirestore.DocumentSnapshot,
-  role: AppointmentManagementRole,
-  input: AppointmentPreviewInput,
-  now: Date = new Date()
+/**
+ * Valida las fechas y horas antes de consultar Firestore.
+ */
+function validatePreviewTiming(
+  input: Omit<AppointmentPreviewInput, "clientId">,
+  now: Date
 ) {
   const current =
     getAppointmentCurrentDateTime(now);
@@ -176,25 +175,29 @@ export async function previewAppointment(
   const endTime =
     calculateAppointmentEndTime(input.startTime);
 
-  // ------------------------------------------------
-  // PACIENTE Y SERVICIO
-  // ------------------------------------------------
+  return {
+    dates,
+    endTime,
+  };
+}
+
+export async function previewAppointment(
+  transaction: FirebaseFirestore.Transaction,
+  centerRef: FirebaseFirestore.DocumentReference,
+  centerSnapshot: FirebaseFirestore.DocumentSnapshot,
+  role: AppointmentManagementRole,
+  input: AppointmentPreviewInput,
+  now: Date = new Date()
+) {
+  // Validar antes de realizar lecturas de Firestore.
+  validatePreviewTiming(input, now);
 
   const clientRef = centerRef
     .collection("clients")
     .doc(input.clientId);
 
-  const serviceRef = centerRef
-    .collection("services")
-    .doc(input.serviceId);
-
-  const [
-    clientSnapshot,
-    serviceSnapshot,
-  ] = await Promise.all([
-    transaction.get(clientRef),
-    transaction.get(serviceRef),
-  ]);
+  const clientSnapshot =
+    await transaction.get(clientRef);
 
   const client = clientSnapshot.data();
 
@@ -210,6 +213,53 @@ export async function previewAppointment(
       "El paciente está inactivo."
     );
   }
+
+  const availability =
+    await previewAppointmentAvailability(
+      transaction,
+      centerRef,
+      centerSnapshot,
+      input,
+      now
+    );
+
+  return {
+    ...availability,
+    clientId: input.clientId,
+  };
+}
+
+// ==================================================
+// PREVISUALIZAR SERVICIO Y DISPONIBILIDAD
+// ==================================================
+
+/**
+ * Comprueba el servicio y la disponibilidad.
+ *
+ * No consulta ni crea pacientes.
+ *
+ * El llamador debe comprobar previamente
+ * los permisos correspondientes.
+ */
+
+export async function previewAppointmentAvailability(
+  transaction: FirebaseFirestore.Transaction,
+  centerRef: FirebaseFirestore.DocumentReference,
+  centerSnapshot: FirebaseFirestore.DocumentSnapshot,
+  input: Omit<AppointmentPreviewInput, "clientId">,
+  now: Date = new Date()
+) {
+  const {
+    dates,
+    endTime,
+  } = validatePreviewTiming(input, now);
+
+  const serviceRef = centerRef
+    .collection("services")
+    .doc(input.serviceId);
+
+  const serviceSnapshot =
+    await transaction.get(serviceRef);
 
   const service = serviceSnapshot.data();
 
@@ -320,7 +370,6 @@ export async function previewAppointment(
 
     calculatedAt: now.toISOString(),
 
-    clientId: input.clientId,
     serviceId: input.serviceId,
 
     serviceName: service.name.trim(),
