@@ -3,6 +3,11 @@ import { httpsCallable } from 'firebase/functions';
 import { functions } from '../lib/firebase';
 
 import {
+  isCenterSchedulePermissions,
+  type CenterSchedulePermissions,
+} from '../types/centerSchedulePermissions';
+
+import {
   MAX_SPECIAL_SCHEDULE_REASON_LENGTH,
   MAX_SPECIAL_SCHEDULE_PAGE_SIZE,
   DEFAULT_SPECIAL_SCHEDULE_PAGE_SIZE,
@@ -195,6 +200,7 @@ export async function getCenterSpecialSchedules(
   if (
     !data ||
     data.success !== true ||
+    !isCenterSchedulePermissions(data.permissions) ||
     !Array.isArray(data.specialSchedules) ||
     typeof data.hasMore !== 'boolean' ||
     data.specialSchedules.length >
@@ -281,7 +287,82 @@ export async function getCenterSpecialSchedules(
     );
   }
 
-  return data;
+  return {
+    ...data,
+
+    permissions: {
+      canWriteSchedules:
+        data.permissions.canWriteSchedules,
+
+      canReadPrivateReasons:
+        data.permissions.canReadPrivateReasons,
+    },
+
+    specialSchedules:
+      data.specialSchedules.map((schedule) => ({
+        ...schedule,
+
+        reason:
+          data.permissions.canReadPrivateReasons
+            ? schedule.reason
+            : 'Horario especial',
+      })),
+  };
+}
+
+// ==================================================
+// RECUPERAR HORARIO ESPECIAL POR FECHA
+// ==================================================
+
+export interface CenterSpecialScheduleByDateResult {
+  permissions: CenterSchedulePermissions;
+  schedule: CenterSpecialSchedule | null;
+}
+
+export async function getCenterSpecialScheduleByDate(
+  dateISO: string
+): Promise<CenterSpecialScheduleByDateResult> {
+  if (!isValidDateISO(dateISO)) {
+    throw new Error(
+      'La fecha del horario especial no es válida.'
+    );
+  }
+
+  const result = await getCenterSpecialSchedules({
+    fromDateISO: dateISO,
+    toDateISO: dateISO,
+    limit: 1,
+  });
+
+  if (
+    result.hasMore ||
+    result.nextCursorDateISO !== null ||
+    result.specialSchedules.length > 1
+  ) {
+    throw new Error(
+      'La consulta del horario especial no es válida.'
+    );
+  }
+
+  const schedule =
+    result.specialSchedules[0] ?? null;
+
+  if (
+    schedule !== null &&
+    schedule.dateISO !== dateISO
+  ) {
+    throw new Error(
+      'El horario recuperado no corresponde a la fecha solicitada.'
+    );
+  }
+
+  return {
+    permissions: {
+      ...result.permissions,
+    },
+
+    schedule,
+  };
 }
 
 // ==================================================

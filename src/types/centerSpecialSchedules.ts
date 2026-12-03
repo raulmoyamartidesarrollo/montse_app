@@ -1,4 +1,8 @@
 import type {
+  CenterSchedulePermissions,
+} from './centerSchedulePermissions';
+
+import type {
   DailySchedule,
 } from './centerSchedules';
 
@@ -73,6 +77,7 @@ export interface GetCenterSpecialSchedulesInput {
 
 export interface GetCenterSpecialSchedulesResponse {
   success: boolean;
+  permissions: CenterSchedulePermissions;
   specialSchedules: CenterSpecialSchedule[];
   hasMore: boolean;
   nextCursorDateISO: string | null;

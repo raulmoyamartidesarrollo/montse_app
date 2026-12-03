@@ -14,6 +14,7 @@ type WeeklyDayCardProps = {
   onChange: (schedule: DailySchedule) => void;
   onCopy?: () => void;
   disabled?: boolean;
+  readOnly?: boolean;
   dayError?: string | null;
   periodErrors?: Record<number, string>;
 };
@@ -24,6 +25,7 @@ export default function WeeklyDayCard({
   onChange,
   onCopy,
   disabled = false,
+  readOnly = false,
   dayError = null,
   periodErrors = {},
 }: WeeklyDayCardProps) {
@@ -34,6 +36,7 @@ export default function WeeklyDayCard({
       onChange={onChange}
       onCopy={onCopy}
       disabled={disabled}
+      readOnly={readOnly}
       dayError={dayError}
       periodErrors={periodErrors}
     />

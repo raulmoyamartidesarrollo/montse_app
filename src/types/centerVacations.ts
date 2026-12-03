@@ -1,3 +1,7 @@
+import type {
+  CenterSchedulePermissions,
+} from './centerSchedulePermissions';
+
 // ==================================================
 // VACACIONES DEL CENTRO
 // ==================================================
@@ -108,6 +112,7 @@ export interface CenterVacationCursor {
 
 export interface GetCenterVacationsResponse {
   success: boolean;
+  permissions: CenterSchedulePermissions;
 
   vacations: CenterVacation[];
 

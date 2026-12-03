@@ -38,6 +38,43 @@ import {
 } from "./schedules/vacationSchedule";
 
 
+import {
+  readCenterAvailabilityLock,
+  updateCenterAvailabilityLock,
+} from "./schedules/availabilityLock";
+
+
+import {
+  validateAppointmentDateQuery,
+} from "./appointments/appointmentQuery";
+
+import {
+  readCenterAvailabilityData,
+  calculateCenterAvailabilityRange,
+} from "./appointments/appointmentRepository";
+
+
+import {
+  resolveAppointmentManagementRole,
+} from "./appointments/appointmentAccess";
+
+import {
+  readCenterAppointments,
+} from "./appointments/appointmentDetailsRepository";
+
+
+import {
+  resolveSchedulePermissions,
+  assertScheduleWriteAccess,
+  serializeScheduleReason,
+} from "./schedules/schedulePrivacy";
+
+import {
+  readWeeklyScheduleRevision,
+  validateExpectedWeeklyScheduleRevision,
+  assertWeeklyScheduleRevision,
+} from "./schedules/weeklyScheduleRevision";
+
 initializeApp();
 
 const db = getFirestore("default");
@@ -1591,10 +1628,14 @@ export const updateCenterWeeklySchedule = onCall(
     const keys = Object.keys(payload);
 
     if (
-      keys.length !== 1 ||
+      keys.length !== 2 ||
       !Object.prototype.hasOwnProperty.call(
         payload,
         "weekly"
+      ) ||
+      !Object.prototype.hasOwnProperty.call(
+        payload,
+        "expectedRevision"
       )
     ) {
       throw new HttpsError(
@@ -1609,6 +1650,11 @@ export const updateCenterWeeklySchedule = onCall(
     const weekly = validateWeeklySchedule(
       payload.weekly
     );
+
+    const expectedRevision =
+      validateExpectedWeeklyScheduleRevision(
+        payload.expectedRevision
+      );
 
     // --------------------------------------------------
     // REFERENCIAS FIRESTORE
@@ -1626,7 +1672,14 @@ export const updateCenterWeeklySchedule = onCall(
     // GUARDAR HORARIO MEDIANTE TRANSACCIÓN
     // --------------------------------------------------
 
-    await db.runTransaction(async (transaction) => {
+    const weeklyRevision =
+      await db.runTransaction(async (transaction) => {
+      const availabilityLock =
+        await readCenterAvailabilityLock(
+          transaction,
+          centerRef
+        );
+
       const [userSnapshot, centerSnapshot] =
         await Promise.all([
           transaction.get(userRef),
@@ -1639,11 +1692,15 @@ export const updateCenterWeeklySchedule = onCall(
       // Volver a comprobar los permisos dentro
       // de la transacción.
 
-      validateCenterManagementPermissions(
-        uid,
-        userData,
-        centerData
-      );
+      const permissions =
+        resolveSchedulePermissions(
+          uid,
+          CENTER_ID,
+          userData,
+          centerData
+        );
+
+      assertScheduleWriteAccess(permissions);
 
       const storedSchedule = centerData?.schedule;
 
@@ -1661,6 +1718,15 @@ export const updateCenterWeeklySchedule = onCall(
         );
       }
 
+      // Impedir que un borrador antiguo sobrescriba
+      // una modificación realizada desde otro dispositivo.
+
+      const nextRevision =
+        assertWeeklyScheduleRevision(
+          storedSchedule?.weeklyRevision,
+          expectedRevision
+        );
+
       // Actualizar exclusivamente el horario semanal.
       // Conservar el resto de la configuración.
 
@@ -1668,6 +1734,8 @@ export const updateCenterWeeklySchedule = onCall(
         "schedule.weekly": weekly,
 
         "schedule.weeklyConfigured": true,
+
+        "schedule.weeklyRevision": nextRevision,
 
         "schedule.weeklyUpdatedAt":
           FieldValue.serverTimestamp(),
@@ -1677,6 +1745,13 @@ export const updateCenterWeeklySchedule = onCall(
         updatedAt:
           FieldValue.serverTimestamp(),
       });
+      updateCenterAvailabilityLock(
+        transaction,
+        availabilityLock,
+        uid
+      );
+
+      return nextRevision;
     });
 
     // --------------------------------------------------
@@ -1685,6 +1760,7 @@ export const updateCenterWeeklySchedule = onCall(
 
     return {
       success: true,
+      weeklyRevision,
     };
   }
 );
@@ -1763,108 +1839,131 @@ export const getCenterSchedule = onCall(
       .collection("centers")
       .doc(CENTER_ID);
 
-    const [userSnapshot, centerSnapshot] =
-      await Promise.all([
-        userRef.get(),
-        centerRef.get(),
-      ]);
+    return db.runTransaction(
+      async (transaction) => {
+        const [userSnapshot, centerSnapshot] =
+          await Promise.all([
+            transaction.get(userRef),
+            transaction.get(centerRef),
+          ]);
 
-    const userData = userSnapshot.data();
-    const centerData = centerSnapshot.data();
+        const userData = userSnapshot.data();
+        const centerData = centerSnapshot.data();
 
-    validateCenterManagementPermissions(
-      uid,
-      userData,
-      centerData
-    );
+        const permissions =
+          resolveSchedulePermissions(
+            uid,
+            CENTER_ID,
+            userData,
+            centerData
+          );
 
-    // --------------------------------------------------
-    // RECUPERAR CONFIGURACIÓN
-    // --------------------------------------------------
+        // --------------------------------------------------
+        // RECUPERAR CONFIGURACIÓN
+        // --------------------------------------------------
 
-    const storedSchedule = centerData?.schedule;
+        const storedSchedule = centerData?.schedule;
 
-    if (
-      storedSchedule !== undefined &&
-      (
-        typeof storedSchedule !== "object" ||
-        storedSchedule === null ||
-        Array.isArray(storedSchedule)
-      )
-    ) {
-      throw new HttpsError(
-        "failed-precondition",
-        "La configuración de horarios almacenada no es válida."
-      );
-    }
+        if (
+          storedSchedule !== undefined &&
+          (
+            typeof storedSchedule !== "object" ||
+            storedSchedule === null ||
+            Array.isArray(storedSchedule)
+          )
+        ) {
+          throw new HttpsError(
+            "failed-precondition",
+            "La configuración de horarios almacenada no es válida."
+          );
+        }
 
-    const configuredFlag =
-      storedSchedule?.weeklyConfigured;
+        const weeklyRevision =
+          readWeeklyScheduleRevision(
+            storedSchedule?.weeklyRevision
+          );
 
-    if (
-      configuredFlag !== undefined &&
-      typeof configuredFlag !== "boolean"
-    ) {
-      throw new HttpsError(
-        "failed-precondition",
-        "El estado del horario semanal no es válido."
-      );
-    }
+        const configuredFlag =
+          storedSchedule?.weeklyConfigured;
 
-    const weeklyConfigured =
-      configuredFlag === true;
+        if (
+          configuredFlag !== undefined &&
+          typeof configuredFlag !== "boolean"
+        ) {
+          throw new HttpsError(
+            "failed-precondition",
+            "El estado del horario semanal no es válido."
+          );
+        }
 
-    let weekly = createEmptyWeeklySchedule();
+        const weeklyConfigured =
+          configuredFlag === true;
 
-    // --------------------------------------------------
-    // VALIDAR HORARIO ALMACENADO
-    // --------------------------------------------------
+        let weekly = createEmptyWeeklySchedule();
 
-    if (weeklyConfigured) {
-      try {
-        weekly = validateWeeklySchedule(
-          storedSchedule?.weekly
-        );
-      } catch (error) {
-        console.error(
-          "[getCenterSchedule] Horario almacenado no válido:",
-          error
-        );
+        // --------------------------------------------------
+        // VALIDAR HORARIO ALMACENADO
+        // --------------------------------------------------
 
-        throw new HttpsError(
-          "failed-precondition",
-          "El horario semanal almacenado no es válido."
-        );
-      }
-    } else if (storedSchedule?.weekly !== undefined) {
-      throw new HttpsError(
-        "failed-precondition",
-        "Existe un horario semanal sin un estado de configuración válido."
-      );
-    }
+        if (weeklyConfigured) {
+          try {
+            weekly = validateWeeklySchedule(
+              storedSchedule?.weekly
+            );
+          } catch {
+            console.error(
+              "[getCenterSchedule] Horario almacenado no válido."
+            );
 
-    // --------------------------------------------------
-    // RESPUESTA
-    // --------------------------------------------------
+            throw new HttpsError(
+              "failed-precondition",
+              "El horario semanal almacenado no es válido."
+            );
+          }
+        } else if (storedSchedule?.weekly !== undefined) {
+          throw new HttpsError(
+            "failed-precondition",
+            "Existe un horario semanal sin un estado de configuración válido."
+          );
+        }
 
-    return {
-      success: true,
+        // --------------------------------------------------
+        // RESPUESTA
+        // --------------------------------------------------
 
-      schedule: {
-        timezone: SCHEDULE_TIMEZONE,
+        return {
+          success: true,
 
-        weeklyConfigured,
+          permissions: {
+            canWriteSchedules:
+              permissions.canWriteSchedules,
 
-        weekly,
+            canReadPrivateReasons:
+              permissions.canReadPrivateReasons,
+          },
 
-        updatedAt:
-          storedSchedule?.weeklyUpdatedAt instanceof Timestamp
-            ? storedSchedule.weeklyUpdatedAt
-                .toDate()
-                .toISOString()
-            : null,
+          schedule: {
+            timezone: SCHEDULE_TIMEZONE,
+
+            weeklyConfigured,
+
+            weeklyRevision,
+
+            weekly,
+
+            updatedAt:
+              storedSchedule?.weeklyUpdatedAt instanceof Timestamp
+                ? storedSchedule.weeklyUpdatedAt
+                    .toDate()
+                    .toISOString()
+                : null,
+          },
+        };
       },
-    };
+      {
+        readOnly: false,
+      }
+    );
   }
 );
 
@@ -7171,7 +7270,15 @@ export const getCenterSpecialSchedules = onCall(
     // COMPROBAR PERMISOS
     // --------------------------------------------------
 
-    await assertCenterManagementAccess(uid);
+    const userRecord =
+      await getAuth().getUser(uid);
+
+    if (userRecord.disabled) {
+      throw new HttpsError(
+        "permission-denied",
+        "La cuenta está deshabilitada."
+      );
+    }
 
     // --------------------------------------------------
     // VALIDAR PETICIÓN
@@ -7185,9 +7292,15 @@ export const getCenterSpecialSchedules = onCall(
     // REFERENCIA FIRESTORE
     // --------------------------------------------------
 
-    const collectionRef = db
+    const userRef = db
+      .collection("users")
+      .doc(uid);
+
+    const centerRef = db
       .collection("centers")
-      .doc(CENTER_ID)
+      .doc(CENTER_ID);
+
+    const collectionRef = centerRef
       .collection("specialSchedules");
 
     let query: FirebaseFirestore.Query =
@@ -7223,117 +7336,155 @@ export const getCenterSpecialSchedules = onCall(
       );
     }
 
-    // Recuperar un documento adicional para comprobar
-    // si existen más resultados.
+    return db.runTransaction(
+      async (transaction) => {
+        const [
+          userSnapshot,
+          centerSnapshot,
+        ] = await Promise.all([
+          transaction.get(userRef),
+          transaction.get(centerRef),
+        ]);
 
-    const snapshot = await query
-      .limit(filters.limit + 1)
-      .get();
-
-    const hasMore =
-      snapshot.docs.length > filters.limit;
-
-    const documents = snapshot.docs.slice(
-      0,
-      filters.limit
-    );
-
-    // --------------------------------------------------
-    // VALIDAR Y SERIALIZAR DOCUMENTOS
-    // --------------------------------------------------
-
-    const specialSchedules = documents.map(
-      (document) => {
-        const data = document.data();
-
-        try {
-          const schedule =
-            validateSpecialScheduleInput({
-              dateISO: data.dateISO,
-              closed: data.closed,
-              periods: data.periods,
-              reason: data.reason,
-            });
-
-          // La fecha debe coincidir con el ID.
-
-          if (schedule.dateISO !== document.id) {
-            throw new Error(
-              "La fecha no coincide con el identificador."
-            );
-          }
-
-          // Validar campos de auditoría.
-
-          if (
-            typeof data.createdBy !== "string" ||
-            data.createdBy.trim().length === 0 ||
-            typeof data.updatedBy !== "string" ||
-            data.updatedBy.trim().length === 0
-          ) {
-            throw new Error(
-              "Los campos de auditoría no son válidos."
-            );
-          }
-
-          if (
-            !(data.createdAt instanceof Timestamp) ||
-            !(data.updatedAt instanceof Timestamp)
-          ) {
-            throw new Error(
-              "Las fechas de auditoría no son válidas."
-            );
-          }
-
-          return {
-            ...schedule,
-
-            createdAt: data.createdAt
-              .toDate()
-              .toISOString(),
-
-            createdBy: data.createdBy,
-
-            updatedAt: data.updatedAt
-              .toDate()
-              .toISOString(),
-
-            updatedBy: data.updatedBy,
-          };
-        } catch (error) {
-          console.error(
-            "[getCenterSpecialSchedules] Documento no válido:",
-            document.id,
-            error
+        const permissions =
+          resolveSchedulePermissions(
+            uid,
+            CENTER_ID,
+            userSnapshot.data(),
+            centerSnapshot.data()
           );
 
-          throw new HttpsError(
-            "failed-precondition",
-            "Existe un horario especial almacenado que no es válido."
+        // Recuperar un documento adicional para comprobar
+        // si existen más resultados.
+
+        const snapshot =
+          await transaction.get(
+            query.limit(filters.limit + 1)
           );
-        }
+
+        const hasMore =
+          snapshot.docs.length > filters.limit;
+
+        const documents = snapshot.docs.slice(
+          0,
+          filters.limit
+        );
+
+        // --------------------------------------------------
+        // VALIDAR Y SERIALIZAR DOCUMENTOS
+        // --------------------------------------------------
+
+        const specialSchedules = documents.map(
+          (document) => {
+            const data = document.data();
+
+            try {
+              const schedule =
+                validateSpecialScheduleInput({
+                  dateISO: data.dateISO,
+                  closed: data.closed,
+                  periods: data.periods,
+                  reason: data.reason,
+                });
+
+              // La fecha debe coincidir con el ID.
+
+              if (schedule.dateISO !== document.id) {
+                throw new Error(
+                  "La fecha no coincide con el identificador."
+                );
+              }
+
+              // Validar campos de auditoría.
+
+              if (
+                typeof data.createdBy !== "string" ||
+                data.createdBy.trim().length === 0 ||
+                typeof data.updatedBy !== "string" ||
+                data.updatedBy.trim().length === 0
+              ) {
+                throw new Error(
+                  "Los campos de auditoría no son válidos."
+                );
+              }
+
+              if (
+                !(data.createdAt instanceof Timestamp) ||
+                !(data.updatedAt instanceof Timestamp)
+              ) {
+                throw new Error(
+                  "Las fechas de auditoría no son válidas."
+                );
+              }
+
+              return {
+                ...schedule,
+
+                reason: serializeScheduleReason(
+                  "special",
+                  schedule.reason,
+                  permissions
+                ),
+
+                createdAt: data.createdAt
+                  .toDate()
+                  .toISOString(),
+
+                createdBy: data.createdBy,
+
+                updatedAt: data.updatedAt
+                  .toDate()
+                  .toISOString(),
+
+                updatedBy: data.updatedBy,
+              };
+            } catch {
+              console.error(
+                "[getCenterSpecialSchedules] Documento no válido:",
+                document.id
+              );
+
+              throw new HttpsError(
+                "failed-precondition",
+                "Existe un horario especial almacenado que no es válido."
+              );
+            }
+          }
+        );
+
+        // --------------------------------------------------
+        // CURSOR DE LA SIGUIENTE PÁGINA
+        // --------------------------------------------------
+
+        const nextCursorDateISO =
+          hasMore && documents.length > 0
+            ? documents[documents.length - 1].id
+            : null;
+
+        // --------------------------------------------------
+        // RESPUESTA
+        // --------------------------------------------------
+
+        return {
+          success: true,
+
+          permissions: {
+            canWriteSchedules:
+              permissions.canWriteSchedules,
+
+            canReadPrivateReasons:
+              permissions.canReadPrivateReasons,
+          },
+
+          specialSchedules,
+          hasMore,
+          nextCursorDateISO,
+        };
+      },
+      {
+        readOnly: false,
       }
     );
-
-    // --------------------------------------------------
-    // CURSOR DE LA SIGUIENTE PÁGINA
-    // --------------------------------------------------
-
-    const nextCursorDateISO =
-      hasMore && documents.length > 0
-        ? documents[documents.length - 1].id
-        : null;
-
-    // --------------------------------------------------
-    // RESPUESTA
-    // --------------------------------------------------
-
-    return {
-      success: true,
-      specialSchedules,
-      hasMore,
-      nextCursorDateISO,
-    };
   }
 );
 
@@ -7401,6 +7552,12 @@ export const createCenterSpecialSchedule = onCall(
     // --------------------------------------------------
 
     await db.runTransaction(async (transaction) => {
+      const availabilityLock =
+        await readCenterAvailabilityLock(
+          transaction,
+          centerRef
+        );
+
       const [
         userSnapshot,
         centerSnapshot,
@@ -7414,11 +7571,15 @@ export const createCenterSpecialSchedule = onCall(
       // Volver a comprobar los permisos dentro
       // de la transacción.
 
-      validateCenterManagementPermissions(
-        uid,
-        userSnapshot.data(),
-        centerSnapshot.data()
-      );
+      const permissions =
+        resolveSchedulePermissions(
+          uid,
+          CENTER_ID,
+          userSnapshot.data(),
+          centerSnapshot.data()
+        );
+
+      assertScheduleWriteAccess(permissions);
 
       // Impedir horarios especiales duplicados.
 
@@ -7451,6 +7612,11 @@ export const createCenterSpecialSchedule = onCall(
 
         updatedBy: uid,
       });
+      updateCenterAvailabilityLock(
+        transaction,
+        availabilityLock,
+        uid
+      );
     });
 
     // --------------------------------------------------
@@ -7528,6 +7694,12 @@ export const updateCenterSpecialSchedule = onCall(
     // --------------------------------------------------
 
     await db.runTransaction(async (transaction) => {
+      const availabilityLock =
+        await readCenterAvailabilityLock(
+          transaction,
+          centerRef
+        );
+
       const [
         userSnapshot,
         centerSnapshot,
@@ -7541,11 +7713,15 @@ export const updateCenterSpecialSchedule = onCall(
       // Volver a comprobar los permisos dentro
       // de la transacción.
 
-      validateCenterManagementPermissions(
-        uid,
-        userSnapshot.data(),
-        centerSnapshot.data()
-      );
+      const permissions =
+        resolveSchedulePermissions(
+          uid,
+          CENTER_ID,
+          userSnapshot.data(),
+          centerSnapshot.data()
+        );
+
+      assertScheduleWriteAccess(permissions);
 
       // Comprobar que existe el horario especial.
 
@@ -7592,6 +7768,11 @@ export const updateCenterSpecialSchedule = onCall(
 
         updatedBy: uid,
       });
+      updateCenterAvailabilityLock(
+        transaction,
+        availabilityLock,
+        uid
+      );
     });
 
     // --------------------------------------------------
@@ -7674,6 +7855,12 @@ export const deleteCenterSpecialSchedule = onCall(
     // --------------------------------------------------
 
     await db.runTransaction(async (transaction) => {
+      const availabilityLock =
+        await readCenterAvailabilityLock(
+          transaction,
+          centerRef
+        );
+
       const [
         userSnapshot,
         centerSnapshot,
@@ -7687,11 +7874,15 @@ export const deleteCenterSpecialSchedule = onCall(
       // Volver a comprobar los permisos dentro
       // de la transacción.
 
-      validateCenterManagementPermissions(
-        uid,
-        userSnapshot.data(),
-        centerSnapshot.data()
-      );
+      const permissions =
+        resolveSchedulePermissions(
+          uid,
+          CENTER_ID,
+          userSnapshot.data(),
+          centerSnapshot.data()
+        );
+
+      assertScheduleWriteAccess(permissions);
 
       // Comprobar que existe el horario especial.
 
@@ -7737,6 +7928,11 @@ export const deleteCenterSpecialSchedule = onCall(
       // --------------------------------------------------
 
       transaction.delete(specialScheduleRef);
+      updateCenterAvailabilityLock(
+        transaction,
+        availabilityLock,
+        uid
+      );
     });
 
     // --------------------------------------------------
@@ -7824,11 +8020,10 @@ function serializeCenterVacation(
 
       updatedBy: data.updatedBy,
     };
-  } catch (error) {
+  } catch {
     console.error(
       "[serializeCenterVacation] Documento no válido:",
-      document.id,
-      error
+      document.id
     );
 
     throw new HttpsError(
@@ -7872,7 +8067,15 @@ export const getCenterVacations = onCall(
     // COMPROBAR PERMISOS
     // ------------------------------------------------
 
-    await assertCenterManagementAccess(uid);
+    const userRecord =
+      await getAuth().getUser(uid);
+
+    if (userRecord.disabled) {
+      throw new HttpsError(
+        "permission-denied",
+        "La cuenta está deshabilitada."
+      );
+    }
 
     // ------------------------------------------------
     // VALIDAR PETICIÓN
@@ -7886,195 +8089,249 @@ export const getCenterVacations = onCall(
     // REFERENCIA FIRESTORE
     // ------------------------------------------------
 
-    const collectionRef = db
+    const userRef = db
+      .collection("users")
+      .doc(uid);
+
+    const centerRef = db
       .collection("centers")
-      .doc(CENTER_ID)
+      .doc(CENTER_ID);
+
+    const collectionRef = centerRef
       .collection("vacations");
 
-    // ------------------------------------------------
-    // ORDENACIÓN ESTABLE
-    // ------------------------------------------------
+    return db.runTransaction(
+      async (transaction) => {
+        const [
+          userSnapshot,
+          centerSnapshot,
+        ] = await Promise.all([
+          transaction.get(userRef),
+          transaction.get(centerRef),
+        ]);
 
-    let query: FirebaseFirestore.Query =
-      collectionRef.orderBy(
-        "startDateISO",
-        "asc"
-      );
+        const permissions =
+          resolveSchedulePermissions(
+            uid,
+            CENTER_ID,
+            userSnapshot.data(),
+            centerSnapshot.data()
+          );
 
-    // ------------------------------------------------
-    // FILTROS DE FECHAS
-    // ------------------------------------------------
+        // ------------------------------------------------
+        // ORDENACIÓN ESTABLE
+        // ------------------------------------------------
 
-    if (filters.fromDateISO !== undefined) {
-      query = query.where(
-        "endDateISO",
-        ">=",
-        filters.fromDateISO
-      );
-    }
+        let query: FirebaseFirestore.Query =
+          collectionRef.orderBy(
+            "startDateISO",
+            "asc"
+          );
 
-    if (filters.toDateISO !== undefined) {
-      query = query.where(
-        "startDateISO",
-        "<=",
-        filters.toDateISO
-      );
-    }
+        // ------------------------------------------------
+        // FILTROS DE FECHAS
+        // ------------------------------------------------
 
-    if (filters.endBeforeDateISO !== undefined) {
-      query = query.where(
-        "endDateISO",
-        "<",
-        filters.endBeforeDateISO
-      );
-    }
-
-    // Cuando filtramos por fecha final, la añadimos
-    // explícitamente a la ordenación y al cursor.
-    //
-    // Como el contrato actual del cursor contiene
-    // únicamente fecha inicial e ID, utilizaremos
-    // una consulta auxiliar para recuperar la fecha
-    // final del documento correspondiente.
-
-    const usesEndDateFilter =
-      filters.fromDateISO !== undefined ||
-      filters.endBeforeDateISO !== undefined;
-
-    if (usesEndDateFilter) {
-      query = query.orderBy(
-        "endDateISO",
-        "asc"
-      );
-    }
-
-    query = query.orderBy(
-      FieldPath.documentId(),
-      "asc"
-    );
-
-    // ------------------------------------------------
-    // PAGINACIÓN
-    // ------------------------------------------------
-
-    if (
-      filters.cursorStartDateISO !== undefined &&
-      filters.cursorVacationId !== undefined
-    ) {
-      if (usesEndDateFilter) {
-        const cursorSnapshot =
-          await collectionRef
-            .doc(filters.cursorVacationId)
-            .get();
-
-        if (!cursorSnapshot.exists) {
-          throw new HttpsError(
-            "failed-precondition",
-            "El listado ha cambiado. Actualiza las vacaciones."
+        if (filters.fromDateISO !== undefined) {
+          query = query.where(
+            "endDateISO",
+            ">=",
+            filters.fromDateISO
           );
         }
 
-        const cursorVacation =
-          serializeCenterVacation(cursorSnapshot);
+        if (filters.toDateISO !== undefined) {
+          query = query.where(
+            "startDateISO",
+            "<=",
+            filters.toDateISO
+          );
+        }
+
+        if (filters.endBeforeDateISO !== undefined) {
+          query = query.where(
+            "endDateISO",
+            "<",
+            filters.endBeforeDateISO
+          );
+        }
+
+        // Cuando filtramos por fecha final, la añadimos
+        // explícitamente a la ordenación y al cursor.
+        //
+        // Como el contrato actual del cursor contiene
+        // únicamente fecha inicial e ID, utilizaremos
+        // una consulta auxiliar para recuperar la fecha
+        // final del documento correspondiente.
+
+        const usesEndDateFilter =
+          filters.fromDateISO !== undefined ||
+          filters.endBeforeDateISO !== undefined;
+
+        if (usesEndDateFilter) {
+          query = query.orderBy(
+            "endDateISO",
+            "asc"
+          );
+        }
+
+        query = query.orderBy(
+          FieldPath.documentId(),
+          "asc"
+        );
+
+        // ------------------------------------------------
+        // PAGINACIÓN
+        // ------------------------------------------------
 
         if (
-          cursorVacation.startDateISO !==
-          filters.cursorStartDateISO
+          filters.cursorStartDateISO !== undefined &&
+          filters.cursorVacationId !== undefined
         ) {
-          throw new HttpsError(
-            "failed-precondition",
-            "El listado ha cambiado. Actualiza las vacaciones."
-          );
-        }
+          if (usesEndDateFilter) {
+            const cursorSnapshot =
+              await transaction.get(
+                collectionRef.doc(
+                  filters.cursorVacationId
+                )
+              );
 
-        if (
-          (
-            filters.fromDateISO !== undefined &&
-            cursorVacation.endDateISO <
-              filters.fromDateISO
-          ) ||
-          (
-            filters.toDateISO !== undefined &&
-            cursorVacation.startDateISO >
-              filters.toDateISO
-          ) ||
-          (
-            filters.endBeforeDateISO !== undefined &&
-            cursorVacation.endDateISO >=
-              filters.endBeforeDateISO
-          )
-        ) {
-          throw new HttpsError(
-            "failed-precondition",
-            "El cursor ya no pertenece al listado solicitado."
-          );
-        }
+            if (!cursorSnapshot.exists) {
+              throw new HttpsError(
+                "failed-precondition",
+                "El listado ha cambiado. Actualiza las vacaciones."
+              );
+            }
 
-        query = query.startAfter(
-          cursorVacation.startDateISO,
-          cursorVacation.endDateISO,
-          cursorVacation.id
-        );
-      } else {
-        query = query.startAfter(
-          filters.cursorStartDateISO,
-          filters.cursorVacationId
-        );
-      }
-    }
+            const cursorVacation =
+              serializeCenterVacation(cursorSnapshot);
 
-    // ------------------------------------------------
-    // EJECUTAR CONSULTA
-    // ------------------------------------------------
+            if (
+              cursorVacation.startDateISO !==
+              filters.cursorStartDateISO
+            ) {
+              throw new HttpsError(
+                "failed-precondition",
+                "El listado ha cambiado. Actualiza las vacaciones."
+              );
+            }
 
-    const snapshot = await query
-      .limit(filters.limit + 1)
-      .get();
+            if (
+              (
+                filters.fromDateISO !== undefined &&
+                cursorVacation.endDateISO <
+                  filters.fromDateISO
+              ) ||
+              (
+                filters.toDateISO !== undefined &&
+                cursorVacation.startDateISO >
+                  filters.toDateISO
+              ) ||
+              (
+                filters.endBeforeDateISO !== undefined &&
+                cursorVacation.endDateISO >=
+                  filters.endBeforeDateISO
+              )
+            ) {
+              throw new HttpsError(
+                "failed-precondition",
+                "El cursor ya no pertenece al listado solicitado."
+              );
+            }
 
-    const hasMore =
-      snapshot.docs.length > filters.limit;
-
-    const documents = snapshot.docs.slice(
-      0,
-      filters.limit
-    );
-
-    // ------------------------------------------------
-    // VALIDAR Y SERIALIZAR RESULTADOS
-    // ------------------------------------------------
-
-    const vacations = documents.map(
-      serializeCenterVacation
-    );
-
-    // ------------------------------------------------
-    // CURSOR DE LA SIGUIENTE PÁGINA
-    // ------------------------------------------------
-
-    const lastVacation =
-      vacations[vacations.length - 1];
-
-    const nextCursor =
-      hasMore && lastVacation
-        ? {
-            startDateISO:
-              lastVacation.startDateISO,
-
-            vacationId:
-              lastVacation.id,
+            query = query.startAfter(
+              cursorVacation.startDateISO,
+              cursorVacation.endDateISO,
+              cursorVacation.id
+            );
+          } else {
+            query = query.startAfter(
+              filters.cursorStartDateISO,
+              filters.cursorVacationId
+            );
           }
-        : null;
+        }
 
-    // ------------------------------------------------
-    // RESPUESTA
-    // ------------------------------------------------
+        // ------------------------------------------------
+        // EJECUTAR CONSULTA
+        // ------------------------------------------------
 
-    return {
-      success: true,
-      vacations,
-      hasMore,
-      nextCursor,
-    };
+        const snapshot =
+          await transaction.get(
+            query.limit(filters.limit + 1)
+          );
+
+        const hasMore =
+          snapshot.docs.length > filters.limit;
+
+        const documents = snapshot.docs.slice(
+          0,
+          filters.limit
+        );
+
+        // ------------------------------------------------
+        // VALIDAR Y SERIALIZAR RESULTADOS
+        // ------------------------------------------------
+
+        const vacations = documents.map(
+          (document) => {
+            const vacation =
+              serializeCenterVacation(document);
+
+            return {
+              ...vacation,
+
+              reason: serializeScheduleReason(
+                "vacation",
+                vacation.reason,
+                permissions
+              ),
+            };
+          }
+        );
+
+        // ------------------------------------------------
+        // CURSOR DE LA SIGUIENTE PÁGINA
+        // ------------------------------------------------
+
+        const lastVacation =
+          vacations[vacations.length - 1];
+
+        const nextCursor =
+          hasMore && lastVacation
+            ? {
+                startDateISO:
+                  lastVacation.startDateISO,
+
+                vacationId:
+                  lastVacation.id,
+              }
+            : null;
+
+        // ------------------------------------------------
+        // RESPUESTA
+        // ------------------------------------------------
+
+        return {
+          success: true,
+
+          permissions: {
+            canWriteSchedules:
+              permissions.canWriteSchedules,
+
+            canReadPrivateReasons:
+              permissions.canReadPrivateReasons,
+          },
+
+          vacations,
+          hasMore,
+          nextCursor,
+        };
+      },
+      {
+        readOnly: false,
+      }
+    );
   }
 );
 
@@ -8282,6 +8539,12 @@ export const createCenterVacation = onCall(
       async (transaction) => {
         // Leer primero el documento compartido.
 
+        const availabilityLock =
+          await readCenterAvailabilityLock(
+            transaction,
+            centerRef
+          );
+
         const lockSnapshot =
           await transaction.get(lockRef);
 
@@ -8295,11 +8558,15 @@ export const createCenterVacation = onCall(
           transaction.get(centerRef),
         ]);
 
-        validateCenterManagementPermissions(
-          uid,
-          userSnapshot.data(),
-          centerSnapshot.data()
-        );
+        const permissions =
+          resolveSchedulePermissions(
+            uid,
+            CENTER_ID,
+            userSnapshot.data(),
+            centerSnapshot.data()
+          );
+
+        assertScheduleWriteAccess(permissions);
 
         // --------------------------------------------
         // VALIDAR RESTRICCIONES TEMPORALES
@@ -8353,6 +8620,12 @@ export const createCenterVacation = onCall(
           transaction,
           lockRef,
           lockSnapshot,
+          uid
+        );
+
+        updateCenterAvailabilityLock(
+          transaction,
+          availabilityLock,
           uid
         );
       }
@@ -8448,6 +8721,12 @@ export const updateCenterVacation = onCall(
         // Leer primero el documento compartido
         // de control de concurrencia.
 
+        const availabilityLock =
+          await readCenterAvailabilityLock(
+            transaction,
+            centerRef
+          );
+
         const lockSnapshot =
           await transaction.get(lockRef);
 
@@ -8468,11 +8747,15 @@ export const updateCenterVacation = onCall(
         // VALIDAR PERMISOS ACTUALES
         // --------------------------------------------
 
-        validateCenterManagementPermissions(
-          uid,
-          userSnapshot.data(),
-          centerSnapshot.data()
-        );
+        const permissions =
+          resolveSchedulePermissions(
+            uid,
+            CENTER_ID,
+            userSnapshot.data(),
+            centerSnapshot.data()
+          );
+
+        assertScheduleWriteAccess(permissions);
 
         // --------------------------------------------
         // COMPROBAR EXISTENCIA
@@ -8564,6 +8847,12 @@ export const updateCenterVacation = onCall(
           transaction,
           lockRef,
           lockSnapshot,
+          uid
+        );
+
+        updateCenterAvailabilityLock(
+          transaction,
+          availabilityLock,
           uid
         );
       }
@@ -8662,6 +8951,12 @@ export const deleteCenterVacation = onCall(
         // Leer primero el documento compartido
         // de control de concurrencia.
 
+        const availabilityLock =
+          await readCenterAvailabilityLock(
+            transaction,
+            centerRef
+          );
+
         const lockSnapshot =
           await transaction.get(lockRef);
 
@@ -8681,11 +8976,15 @@ export const deleteCenterVacation = onCall(
         // VALIDAR PERMISOS ACTUALES
         // --------------------------------------------
 
-        validateCenterManagementPermissions(
-          uid,
-          userSnapshot.data(),
-          centerSnapshot.data()
-        );
+        const permissions =
+          resolveSchedulePermissions(
+            uid,
+            CENTER_ID,
+            userSnapshot.data(),
+            centerSnapshot.data()
+          );
+
+        assertScheduleWriteAccess(permissions);
 
         // --------------------------------------------
         // COMPROBAR EXISTENCIA
@@ -8762,6 +9061,12 @@ export const deleteCenterVacation = onCall(
           lockSnapshot,
           uid
         );
+
+        updateCenterAvailabilityLock(
+          transaction,
+          availabilityLock,
+          uid
+        );
       }
     );
 
@@ -8773,5 +9078,1041 @@ export const deleteCenterVacation = onCall(
       success: true,
       vacationId,
     };
+  }
+);
+
+// ==================================================
+// CONSULTAR DISPONIBILIDAD DE LA AGENDA DEL CENTRO
+// ==================================================
+
+/**
+ * Recupera la disponibilidad del centro para un
+ * intervalo máximo de 42 días.
+ *
+ * Permisos:
+ * - Owner activado.
+ * - Developer autorizado.
+ *
+ * No devuelve información personal de pacientes.
+ * No modifica documentos de Firestore.
+ */
+export const getCenterAvailability = onCall(
+  {
+    region: "europe-west1",
+    enforceAppCheck: false,
+  },
+  async (request) => {
+    // ------------------------------------------------
+    // AUTENTICACIÓN
+    // ------------------------------------------------
+
+    if (!request.auth) {
+      throw new HttpsError(
+        "unauthenticated",
+        "Debes iniciar sesión."
+      );
+    }
+
+    const uid = request.auth.uid;
+
+    // ------------------------------------------------
+    // VALIDAR CONSULTA
+    // ------------------------------------------------
+
+    const query =
+      validateAppointmentDateQuery(
+        request.data
+      );
+
+    // ------------------------------------------------
+    // COMPROBAR CUENTA
+    // ------------------------------------------------
+
+    const userRecord =
+      await getAuth().getUser(uid);
+
+    if (userRecord.disabled) {
+      throw new HttpsError(
+        "permission-denied",
+        "La cuenta está deshabilitada."
+      );
+    }
+
+    // ------------------------------------------------
+    // REFERENCIAS FIRESTORE
+    // ------------------------------------------------
+
+    const userRef = db
+      .collection("users")
+      .doc(uid);
+
+    const centerRef = db
+      .collection("centers")
+      .doc(CENTER_ID);
+
+    // ------------------------------------------------
+    // RECUPERACIÓN TRANSACCIONAL
+    // ------------------------------------------------
+
+    const {
+      availabilityData,
+      permissions,
+    } = await db.runTransaction(
+        async (transaction) => {
+          const [
+            userSnapshot,
+            centerSnapshot,
+          ] = await Promise.all([
+            transaction.get(userRef),
+            transaction.get(centerRef),
+          ]);
+
+          // Comprobar los permisos utilizando
+          // los datos de la misma transacción.
+
+          const permissions =
+            resolveSchedulePermissions(
+              uid,
+              CENTER_ID,
+              userSnapshot.data(),
+              centerSnapshot.data()
+            );
+
+          const availabilityData =
+            await readCenterAvailabilityData(
+              transaction,
+              centerRef,
+              centerSnapshot,
+              query
+            );
+
+          return {
+            availabilityData,
+            permissions,
+          };
+        },
+        {
+          readOnly: false,
+        }
+      );
+
+    // ------------------------------------------------
+    // CALCULAR DISPONIBILIDAD
+    // ------------------------------------------------
+
+    const now = new Date();
+
+    const days =
+      calculateCenterAvailabilityRange(
+        availabilityData,
+        query,
+        now
+      ).map((day) => ({
+        ...day,
+
+        reason: serializeScheduleReason(
+          day.source,
+          day.reason,
+          permissions
+        ),
+      }));
+
+    // ------------------------------------------------
+    // RESPUESTA
+    // ------------------------------------------------
+
+    return {
+      success: true,
+
+      timezone: SCHEDULE_TIMEZONE,
+
+      fromDateISO:
+        query.fromDateISO,
+
+      toDateISO:
+        query.toDateISO,
+
+      calculatedAt:
+        now.toISOString(),
+
+      permissions: {
+        canWriteSchedules:
+          permissions.canWriteSchedules,
+
+        canReadPrivateReasons:
+          permissions.canReadPrivateReasons,
+      },
+
+      days,
+    };
+  }
+);
+
+// ==================================================
+// CONSULTAR CITAS DE LA AGENDA DEL CENTRO
+// ==================================================
+
+export const getCenterAppointments = onCall(
+  {
+    region: "europe-west1",
+    enforceAppCheck: false,
+  },
+  async (request) => {
+    // ------------------------------------------------
+    // AUTENTICACIÓN
+    // ------------------------------------------------
+
+    if (!request.auth) {
+      throw new HttpsError(
+        "unauthenticated",
+        "Debes iniciar sesión."
+      );
+    }
+
+    const uid = request.auth.uid;
+
+    // ------------------------------------------------
+    // VALIDAR CONSULTA
+    // ------------------------------------------------
+
+    const query =
+      validateAppointmentDateQuery(
+        request.data
+      );
+
+    // ------------------------------------------------
+    // COMPROBAR CUENTA
+    // ------------------------------------------------
+
+    const userRecord =
+      await getAuth().getUser(uid);
+
+    if (userRecord.disabled) {
+      throw new HttpsError(
+        "permission-denied",
+        "La cuenta está deshabilitada."
+      );
+    }
+
+    // ------------------------------------------------
+    // REFERENCIAS FIRESTORE
+    // ------------------------------------------------
+
+    const userRef = db
+      .collection("users")
+      .doc(uid);
+
+    const centerRef = db
+      .collection("centers")
+      .doc(CENTER_ID);
+
+    // ------------------------------------------------
+    // RECUPERACIÓN TRANSACCIONAL
+    // ------------------------------------------------
+
+    const appointments =
+      await db.runTransaction(
+        async (transaction) => {
+          const [
+            userSnapshot,
+            centerSnapshot,
+          ] = await Promise.all([
+            transaction.get(userRef),
+            transaction.get(centerRef),
+          ]);
+
+          // ------------------------------------------
+          // RESOLVER PERMISOS EFECTIVOS
+          // ------------------------------------------
+
+          const role =
+            resolveAppointmentManagementRole(
+              uid,
+              CENTER_ID,
+              userSnapshot.data(),
+              centerSnapshot.data()
+            );
+
+          // ------------------------------------------
+          // RECUPERAR CITAS AUTORIZADAS
+          // ------------------------------------------
+
+          return readCenterAppointments(
+            transaction,
+            centerRef,
+            role,
+            query
+          );
+        },
+        {
+          readOnly: false,
+        }
+      );
+
+    // ------------------------------------------------
+    // RESPUESTA
+    // ------------------------------------------------
+
+    return {
+      success: true,
+
+      timezone: SCHEDULE_TIMEZONE,
+
+      fromDateISO:
+        query.fromDateISO,
+
+      toDateISO:
+        query.toDateISO,
+
+      appointments,
+    };
+  }
+);
+
+
+// ==================================================
+// PREVISUALIZAR CITA INDIVIDUAL O RECURRENTE
+// ==================================================
+
+export const previewCenterAppointment = onCall(
+  {
+    region: "europe-west1",
+    enforceAppCheck: false,
+  },
+  async (request) => {
+    if (!request.auth) {
+      throw new HttpsError(
+        "unauthenticated",
+        "Debes iniciar sesión."
+      );
+    }
+
+    const uid = request.auth.uid;
+
+    const userRecord =
+      await getAuth().getUser(uid);
+
+    if (userRecord.disabled) {
+      throw new HttpsError(
+        "permission-denied",
+        "La cuenta está deshabilitada."
+      );
+    }
+
+    const {
+      validateAppointmentPreviewInput,
+      previewAppointment,
+    } = await import(
+      "./appointments/appointmentPreview.js"
+    );
+
+    const input =
+      validateAppointmentPreviewInput(
+        request.data
+      );
+
+    const userRef = db
+      .collection("users")
+      .doc(uid);
+
+    const centerRef = db
+      .collection("centers")
+      .doc(CENTER_ID);
+
+    return db.runTransaction(
+      async (transaction) => {
+        const [
+          userSnapshot,
+          centerSnapshot,
+        ] = await Promise.all([
+          transaction.get(userRef),
+          transaction.get(centerRef),
+        ]);
+
+        const role =
+          resolveAppointmentManagementRole(
+            uid,
+            CENTER_ID,
+            userSnapshot.data(),
+            centerSnapshot.data()
+          );
+
+        return previewAppointment(
+          transaction,
+          centerRef,
+          centerSnapshot,
+          role,
+          input
+        );
+      }
+    );
+  }
+);
+
+
+// ==================================================
+// CREAR CITAS INDIVIDUALES O RECURRENTES
+// ==================================================
+
+export const createCenterAppointment = onCall(
+  {
+    region: "europe-west1",
+    enforceAppCheck: false,
+  },
+  async (request) => {
+    if (!request.auth) {
+      throw new HttpsError(
+        "unauthenticated",
+        "Debes iniciar sesión."
+      );
+    }
+
+    const uid = request.auth.uid;
+
+    const userRecord =
+      await getAuth().getUser(uid);
+
+    if (userRecord.disabled) {
+      throw new HttpsError(
+        "permission-denied",
+        "La cuenta está deshabilitada."
+      );
+    }
+
+    const {
+      validateAppointmentCreationInput,
+      createAppointments,
+    } = await import(
+      "./appointments/appointmentCreation.js"
+    );
+
+    const input =
+      validateAppointmentCreationInput(
+        request.data
+      );
+
+    const userRef = db
+      .collection("users")
+      .doc(uid);
+
+    const centerRef = db
+      .collection("centers")
+      .doc(CENTER_ID);
+
+    return db.runTransaction(
+      async (transaction) =>
+        createAppointments(
+          transaction,
+          centerRef,
+          userRef,
+          uid,
+          CENTER_ID,
+          input
+        )
+    );
+  }
+);
+
+
+// ==================================================
+// MODIFICAR CITA INDIVIDUAL
+// ==================================================
+
+export const updateCenterAppointment = onCall(
+  {
+    region: "europe-west1",
+    enforceAppCheck: false,
+  },
+  async (request) => {
+    if (!request.auth) {
+      throw new HttpsError(
+        "unauthenticated",
+        "Debes iniciar sesión."
+      );
+    }
+
+    const uid = request.auth.uid;
+
+    const userRecord =
+      await getAuth().getUser(uid);
+
+    if (userRecord.disabled) {
+      throw new HttpsError(
+        "permission-denied",
+        "La cuenta está deshabilitada."
+      );
+    }
+
+    const {
+      validateAppointmentUpdateInput,
+      updateAppointment,
+    } = await import(
+      "./appointments/appointmentUpdate.js"
+    );
+
+    const input =
+      validateAppointmentUpdateInput(
+        request.data
+      );
+
+    const userRef = db
+      .collection("users")
+      .doc(uid);
+
+    const centerRef = db
+      .collection("centers")
+      .doc(CENTER_ID);
+
+    return db.runTransaction(
+      async (transaction) =>
+        updateAppointment(
+          transaction,
+          centerRef,
+          userRef,
+          uid,
+          CENTER_ID,
+          input
+        )
+    );
+  }
+);
+
+
+// ==================================================
+// CAMBIAR ESTADO DE UNA CITA
+// ==================================================
+
+export const setCenterAppointmentStatus = onCall(
+  {
+    region: "europe-west1",
+    enforceAppCheck: false,
+  },
+  async (request) => {
+    if (!request.auth) {
+      throw new HttpsError(
+        "unauthenticated",
+        "Debes iniciar sesión."
+      );
+    }
+
+    const uid = request.auth.uid;
+
+    const userRecord =
+      await getAuth().getUser(uid);
+
+    if (userRecord.disabled) {
+      throw new HttpsError(
+        "permission-denied",
+        "La cuenta está deshabilitada."
+      );
+    }
+
+    const {
+      validateAppointmentStatusInput,
+      setAppointmentStatus,
+    } = await import(
+      "./appointments/appointmentStatus.js"
+    );
+
+    const input =
+      validateAppointmentStatusInput(
+        request.data
+      );
+
+    const userRef = db
+      .collection("users")
+      .doc(uid);
+
+    const centerRef = db
+      .collection("centers")
+      .doc(CENTER_ID);
+
+    return db.runTransaction(
+      async (transaction) =>
+        setAppointmentStatus(
+          transaction,
+          centerRef,
+          userRef,
+          uid,
+          CENTER_ID,
+          input
+        )
+    );
+  }
+);
+
+
+// ==================================================
+// ELIMINAR CITA INDIVIDUAL
+// ==================================================
+
+export const deleteCenterAppointment = onCall(
+  {
+    region: "europe-west1",
+    enforceAppCheck: false,
+  },
+  async (request) => {
+    if (!request.auth) {
+      throw new HttpsError(
+        "unauthenticated",
+        "Debes iniciar sesión."
+      );
+    }
+
+    const uid = request.auth.uid;
+
+    const userRecord =
+      await getAuth().getUser(uid);
+
+    if (userRecord.disabled) {
+      throw new HttpsError(
+        "permission-denied",
+        "La cuenta está deshabilitada."
+      );
+    }
+
+    const {
+      validateAppointmentDeleteInput,
+      deleteAppointment,
+    } = await import(
+      "./appointments/appointmentDelete.js"
+    );
+
+    const input =
+      validateAppointmentDeleteInput(
+        request.data
+      );
+
+    const userRef = db
+      .collection("users")
+      .doc(uid);
+
+    const centerRef = db
+      .collection("centers")
+      .doc(CENTER_ID);
+
+    return db.runTransaction(
+      async (transaction) =>
+        deleteAppointment(
+          transaction,
+          centerRef,
+          userRef,
+          uid,
+          CENTER_ID,
+          input
+        )
+    );
+  }
+);
+
+
+// ==================================================
+// PREVISUALIZAR MODIFICACIÓN DE SERIE
+// ==================================================
+
+export const previewCenterAppointmentSeries = onCall(
+  {
+    region: "europe-west1",
+    enforceAppCheck: false,
+  },
+  async (request) => {
+    if (!request.auth) {
+      throw new HttpsError(
+        "unauthenticated",
+        "Debes iniciar sesión."
+      );
+    }
+
+    const uid = request.auth.uid;
+
+    const userRecord =
+      await getAuth().getUser(uid);
+
+    if (userRecord.disabled) {
+      throw new HttpsError(
+        "permission-denied",
+        "La cuenta está deshabilitada."
+      );
+    }
+
+    const {
+      validateAppointmentSeriesPreviewInput,
+      previewAppointmentSeries,
+    } = await import(
+      "./appointments/appointmentSeries.js"
+    );
+
+    const input =
+      validateAppointmentSeriesPreviewInput(
+        request.data
+      );
+
+    const userRef = db
+      .collection("users")
+      .doc(uid);
+
+    const centerRef = db
+      .collection("centers")
+      .doc(CENTER_ID);
+
+    return db.runTransaction(
+      async (transaction) => {
+
+        const [
+          userSnapshot,
+          centerSnapshot,
+        ] = await Promise.all([
+          transaction.get(userRef),
+          transaction.get(centerRef),
+        ]);
+
+        const role =
+          resolveAppointmentManagementRole(
+            uid,
+            CENTER_ID,
+            userSnapshot.data(),
+            centerSnapshot.data()
+          );
+
+        return previewAppointmentSeries(
+          transaction,
+          centerRef,
+          centerSnapshot,
+          role,
+          input
+        );
+      }
+    );
+  }
+);
+
+// ==================================================
+// MODIFICAR SERIE RECURRENTE
+// ==================================================
+
+export const updateCenterAppointmentSeries = onCall(
+  {
+    region: "europe-west1",
+    enforceAppCheck: false,
+  },
+  async (request) => {
+    if (!request.auth) {
+      throw new HttpsError(
+        "unauthenticated",
+        "Debes iniciar sesión."
+      );
+    }
+
+    const uid = request.auth.uid;
+
+    const userRecord =
+      await getAuth().getUser(uid);
+
+    if (userRecord.disabled) {
+      throw new HttpsError(
+        "permission-denied",
+        "La cuenta está deshabilitada."
+      );
+    }
+
+    const {
+      validateAppointmentSeriesUpdateInput,
+      updateAppointmentSeries,
+    } = await import(
+      "./appointments/appointmentSeriesUpdate.js"
+    );
+
+    const input =
+      validateAppointmentSeriesUpdateInput(
+        request.data
+      );
+
+    const userRef = db
+      .collection("users")
+      .doc(uid);
+
+    const centerRef = db
+      .collection("centers")
+      .doc(CENTER_ID);
+
+    return db.runTransaction(
+      async (transaction) =>
+        updateAppointmentSeries(
+          transaction,
+          centerRef,
+          userRef,
+          uid,
+          CENTER_ID,
+          input
+        )
+    );
+  }
+);
+
+
+// ==================================================
+// CONSULTAR BONOS DE UN PACIENTE
+// ==================================================
+
+export const getPatientSessionPackages = onCall(
+  {
+    region: "europe-west1",
+    enforceAppCheck: false,
+  },
+  async (request) => {
+
+    if (!request.auth) {
+      throw new HttpsError(
+        "unauthenticated",
+        "Debes iniciar sesión."
+      );
+    }
+
+    const uid = request.auth.uid;
+
+    const userRecord =
+      await getAuth().getUser(uid);
+
+    if (userRecord.disabled) {
+      throw new HttpsError(
+        "permission-denied",
+        "La cuenta está deshabilitada."
+      );
+    }
+
+    const {
+      validateGetSessionPackagesInput,
+    } = await import(
+      "./sessionPackages/sessionPackageValidation.js"
+    );
+
+    const {
+      getPatientSessionPackages: queryPackages,
+    } = await import(
+      "./sessionPackages/sessionPackageQuery.js"
+    );
+
+    const input =
+      validateGetSessionPackagesInput(
+        request.data
+      );
+
+    const userRef = db
+      .collection("users")
+      .doc(uid);
+
+    const centerRef = db
+      .collection("centers")
+      .doc(CENTER_ID);
+
+    return db.runTransaction(
+      async (transaction) =>
+        queryPackages(
+          transaction,
+          centerRef,
+          userRef,
+          uid,
+          CENTER_ID,
+          input
+        )
+    );
+  }
+);
+
+
+// ==================================================
+// ASIGNAR BONO PAGADO A UN PACIENTE
+// ==================================================
+
+export const createPatientSessionPackage = onCall(
+  {
+    region: "europe-west1",
+    enforceAppCheck: false,
+  },
+  async (request) => {
+
+    if (!request.auth) {
+      throw new HttpsError(
+        "unauthenticated",
+        "Debes iniciar sesión."
+      );
+    }
+
+    const uid = request.auth.uid;
+
+    const userRecord =
+      await getAuth().getUser(uid);
+
+    if (userRecord.disabled) {
+      throw new HttpsError(
+        "permission-denied",
+        "La cuenta está deshabilitada."
+      );
+    }
+
+    const {
+      validateCreateSessionPackageInput,
+    } = await import(
+      "./sessionPackages/sessionPackageValidation.js"
+    );
+
+    const {
+      createSessionPackage,
+    } = await import(
+      "./sessionPackages/sessionPackageCreation.js"
+    );
+
+    const input =
+      validateCreateSessionPackageInput(
+        request.data
+      );
+
+    const userRef = db
+      .collection("users")
+      .doc(uid);
+
+    const centerRef = db
+      .collection("centers")
+      .doc(CENTER_ID);
+
+    return db.runTransaction(
+      async (transaction) =>
+        createSessionPackage(
+          transaction,
+          centerRef,
+          userRef,
+          uid,
+          CENTER_ID,
+          input
+        )
+    );
+  }
+);
+
+
+
+// ==================================================
+// DEVOLVER SESIÓN DE BONO ASOCIADA A UNA CITA
+// ==================================================
+
+export const refundAppointmentSessionPackage = onCall(
+  {
+    region: "europe-west1",
+    enforceAppCheck: false,
+  },
+  async (request) => {
+
+    if (!request.auth) {
+      throw new HttpsError(
+        "unauthenticated",
+        "Debes iniciar sesión."
+      );
+    }
+
+    const uid = request.auth.uid;
+
+    const userRecord =
+      await getAuth().getUser(uid);
+
+    if (userRecord.disabled) {
+      throw new HttpsError(
+        "permission-denied",
+        "La cuenta está deshabilitada."
+      );
+    }
+
+    const {
+      validateRefundAppointmentSessionPackageInput,
+    } = await import(
+      "./sessionPackages/sessionPackageValidation.js"
+    );
+
+    const {
+      refundAppointmentSessionPackage: refundAppointment,
+    } = await import(
+      "./appointments/appointmentSessionPackageRefund.js"
+    );
+
+    const input =
+      validateRefundAppointmentSessionPackageInput(
+        request.data
+      );
+
+    const userRef = db
+      .collection("users")
+      .doc(uid);
+
+    const centerRef = db
+      .collection("centers")
+      .doc(CENTER_ID);
+
+    return db.runTransaction(
+      async (transaction) =>
+        refundAppointment(
+          transaction,
+          centerRef,
+          userRef,
+          uid,
+          CENTER_ID,
+          input
+        )
+    );
+  }
+);
+
+
+/* ==================================================
+ * CONSULTAR HISTORIAL DE MOVIMIENTOS DE BONOS
+ * ================================================== */
+
+export const getPatientSessionPackageMovements = onCall(
+  {
+    region: "europe-west1",
+    enforceAppCheck: false,
+  },
+  async (request) => {
+
+    if (!request.auth) {
+      throw new HttpsError(
+        "unauthenticated",
+        "Debes iniciar sesión."
+      );
+    }
+
+    const uid = request.auth.uid;
+
+    const authUser =
+      await getAuth().getUser(uid);
+
+    if (authUser.disabled) {
+      throw new HttpsError(
+        "permission-denied",
+        "El usuario está deshabilitado."
+      );
+    }
+
+    const {
+      getPatientSessionPackageMovements: queryMovements,
+    } = await import(
+      "./sessionPackages/sessionPackageMovementQuery.js"
+    );
+
+    const userRef =
+      db.collection("users").doc(uid);
+
+    const centerRef =
+      db.collection("centers").doc(CENTER_ID);
+
+    return db.runTransaction(
+      (transaction) =>
+        queryMovements(
+          transaction,
+          centerRef,
+          userRef,
+          uid,
+          CENTER_ID,
+          request.data
+        )
+    );
   }
 );
