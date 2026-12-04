@@ -299,13 +299,36 @@ export default function AgendaWeekView({
                     {Number(column.dateISO.slice(-2))}
                   </Text>
 
-                  {column.day?.closed && (
+                  {column.day && (
+                    column.day.closed ||
+                    column.day.source === 'special' ||
+                    column.day.source === 'vacation' ||
+                    column.day.source === 'unconfigured'
+                  ) && (
                     <View
+                      accessibilityLabel={
+                        column.day.source === 'vacation'
+                          ? 'Vacaciones'
+                          : column.day.source === 'unconfigured'
+                            ? 'Horario no configurado'
+                            : column.day.closed
+                              ? column.day.source === 'special'
+                                ? 'Cierre excepcional'
+                                : 'Centro cerrado'
+                              : 'Horario especial'
+                      }
                       style={[
                         styles.closedDot,
 
                         column.day.source === 'vacation' &&
                           styles.vacationDot,
+
+                        column.day.source === 'special' &&
+                          !column.day.closed &&
+                          styles.specialDot,
+
+                        column.day.source === 'unconfigured' &&
+                          styles.unconfiguredDot,
                       ]}
                     />
                   )}
@@ -412,7 +435,11 @@ export default function AgendaWeekView({
                       <Text style={styles.closedLabel}>
                         {column.day?.source === 'vacation'
                           ? 'Vacaciones'
-                          : 'Cerrado'}
+                          : column.day?.source === 'unconfigured'
+                            ? 'Sin horario'
+                            : column.day?.source === 'special'
+                              ? 'Cierre especial'
+                              : 'Cerrado'}
                       </Text>
 
                     </View>
@@ -750,6 +777,14 @@ const styles = StyleSheet.create({
 
   vacationDot: {
     backgroundColor: '#D5A642',
+  },
+
+  specialDot: {
+    backgroundColor: '#A58ABC',
+  },
+
+  unconfiguredDot: {
+    backgroundColor: colors.textMuted,
   },
 
   body: {

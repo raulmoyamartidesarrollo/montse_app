@@ -24,7 +24,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { colors } from '../../../theme/colors';
 
-import DatePicker from '../schedules/DatePicker';
+import AppointmentDatePicker from './AppointmentDatePicker';
 
 import {
   searchCenterClients,
@@ -1460,13 +1460,14 @@ export default function EditAppointmentModal({
           />
         </Pressable>
 
-        <DatePicker
+        <AppointmentDatePicker
           label="Fecha de la cita"
           value={dateISO}
           onChange={changeDate}
           disabled={busy || !editable}
           minimumDateISO={todayISO}
           maximumDateISO={maximumDateISO}
+          originalAppointmentDateISO={appointment.dateISO}
         />
 
         <Text style={styles.label}>
