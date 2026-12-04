@@ -27,7 +27,13 @@ interface Props {
   visible: boolean;
   client: CenterClient | null;
   onClose: () => void;
-  onUpdated: (clientId: string) => void;
+  onUpdated: (
+    clientId: string,
+    changes: Pick<
+      CenterClient,
+      'name' | 'surname' | 'phone' | 'email'
+    >
+  ) => void;
 }
 
 export default function EditPatientModal({
@@ -69,19 +75,16 @@ export default function EditPatientModal({
     const normalizedPhone = phone.trim();
     const normalizedEmail = email.trim().toLowerCase();
 
-    if (
-      !normalizedName ||
-      !normalizedSurname ||
-      !normalizedPhone
-    ) {
+    if (!normalizedName) {
       Alert.alert(
         'Campos obligatorios',
-        'Introduce el nombre, los apellidos y el teléfono del paciente.'
+        'Introduce el nombre del paciente.'
       );
       return;
     }
 
     if (
+      normalizedPhone &&
       !/^\+?[0-9\s()-]{7,30}$/.test(normalizedPhone)
     ) {
       Alert.alert(
@@ -121,7 +124,12 @@ export default function EditPatientModal({
             text: 'Aceptar',
             onPress: () => {
               onClose();
-              onUpdated(client.id);
+              onUpdated(client.id, {
+                name: normalizedName,
+                surname: normalizedSurname,
+                phone: normalizedPhone,
+                email: normalizedEmail,
+              });
             },
           },
         ]
@@ -249,15 +257,15 @@ export default function EditPatientModal({
               surname,
               setSurname,
               'Apellidos del paciente',
-              true
+              false
             )}
 
             {renderField(
               'Teléfono',
               phone,
               setPhone,
-              'Número de teléfono',
-              true,
+              'Número de teléfono (opcional)',
+              false,
               'phone-pad'
             )}
 

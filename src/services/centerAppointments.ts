@@ -478,7 +478,7 @@ export async function previewCenterAppointment(
     data.timezone !== APPOINTMENT_TIMEZONE ||
     data.durationMinutes !==
       APPOINTMENT_DURATION_MINUTES ||
-    data.clientId !== input.clientId ||
+    data.clientId !== (input.clientId ?? null) ||
     data.serviceId !== input.serviceId ||
     !isNonEmptyString(data.serviceName) ||
     !isNonNegativeInteger(data.priceCents) ||
@@ -514,6 +514,18 @@ export async function createCenterAppointment(
   if (
     !data ||
     data.success !== true ||
+    (
+      input.newClient !== undefined
+        ? (
+            !data.createdPatient ||
+            !isNonEmptyString(data.createdPatient.clientId) ||
+            (
+              data.createdPatient.linkingCode !== null &&
+              !isNonEmptyString(data.createdPatient.linkingCode)
+            )
+          )
+        : data.createdPatient !== undefined
+    ) ||
     !isStringArray(data.appointmentIds) ||
     !isStringArray(data.createdDates) ||
     !isStringArray(data.skippedDates) ||
