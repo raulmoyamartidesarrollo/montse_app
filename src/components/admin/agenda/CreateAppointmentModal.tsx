@@ -32,6 +32,8 @@ import { colors } from '../../../theme/colors';
 
 import DatePicker from '../schedules/DatePicker';
 
+import AppointmentDatePicker from './AppointmentDatePicker';
+
 import {
   searchCenterClients,
   type CenterClient,
@@ -668,7 +670,10 @@ export default function CreateAppointmentModal({
 
   function changeDate(value: string) {
 
-    if (operationRef.current) {
+    if (
+      operationRef.current ||
+      value === dateISO
+    ) {
       return;
     }
 
@@ -1645,7 +1650,7 @@ export default function CreateAppointmentModal({
 
         </Pressable>
 
-        <DatePicker
+        <AppointmentDatePicker
           label="Fecha de la cita"
           value={dateISO}
           onChange={changeDate}

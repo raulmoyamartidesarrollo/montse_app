@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+cd "$ROOT_DIR"
+
+BUILD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/montse-frontend-tests.XXXXXX")"
+
+trap 'rm -rf -- "$BUILD_DIR"' EXIT
+
+echo ""
+echo "===== COMPILAR UTILIDADES FRONTEND ====="
+
+./node_modules/.bin/tsc \
+  --ignoreConfig \
+  --target ES2022 \
+  --module Node16 \
+  --moduleResolution Node16 \
+  --jsx react-jsx \
+  --esModuleInterop \
+  --skipLibCheck \
+  --strict \
+  --rootDir src \
+  --outDir "$BUILD_DIR" \
+  src/types/centerSchedules.ts \
+  src/types/centerVacations.ts \
+  src/utils/centerScheduleDates.ts \
+  src/utils/centerVacationDates.ts \
+  src/utils/centerVacationValidation.ts \
+  src/utils/appointmentCalendarAvailability.ts
+
+export VACATION_TEST_BUILD_DIR="$BUILD_DIR"
+
+export APPOINTMENT_CALENDAR_TEST_BUILD_DIR="$BUILD_DIR"
+
+echo ""
+echo "===== EJECUTAR TESTS FRONTEND ====="
+
+node --test tests/*.test.cjs
+
+echo ""
+echo "===== VALIDAR TYPESCRIPT FRONTEND ====="
+
+./node_modules/.bin/tsc --noEmit
+
+echo ""
+echo "OK: Validacion frontend completada."

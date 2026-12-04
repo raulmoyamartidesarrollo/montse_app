@@ -33,7 +33,10 @@
     "start": "expo start",
     "android": "expo run:android",
     "ios": "expo run:ios",
-    "web": "expo start --web"
+    "web": "expo start --web",
+    "test:frontend": "bash scripts/test-frontend.sh",
+    "test:backend": "npm --prefix functions run build && node --test functions/tests/*.test.cjs",
+    "test": "npm run test:frontend && npm run test:backend"
   },
   "private": true
 }

@@ -29,7 +29,10 @@ export type CalendarDayStatus =
   | 'special'
   | 'closed'
   | 'vacation'
-  | 'holiday';
+  | 'holiday'
+  | 'available'
+  | 'occupied'
+  | 'unavailable';
 
 export interface CalendarDayMark {
   status: CalendarDayStatus;
@@ -61,6 +64,14 @@ interface MonthlyCalendarProps {
   daysDisabled?: boolean;
 
   minimumDateISO?: string;
+
+  maximumDateISO?: string;
+
+  disabledDates?: ReadonlySet<string>;
+
+  disableOutsideMonth?: boolean;
+
+  limitMonthNavigation?: boolean;
 }
 
 // ==================================================
@@ -112,6 +123,24 @@ const STATUS_COLORS: Record<
     foreground: colors.secondary,
     label: 'Festivo',
   },
+
+  available: {
+    background: colors.surface,
+    foreground: colors.primary,
+    label: 'Disponible',
+  },
+
+  occupied: {
+    background: colors.surfaceMuted,
+    foreground: '#547DA8',
+    label: 'Sin huecos libres',
+  },
+
+  unavailable: {
+    background: colors.surfaceMuted,
+    foreground: colors.textMuted,
+    label: 'No disponible',
+  },
 };
 
 // ==================================================
@@ -129,6 +158,10 @@ export default function MonthlyCalendar({
   disabled = false,
   daysDisabled = false,
   minimumDateISO,
+  maximumDateISO,
+  disabledDates,
+  disableOutsideMonth = false,
+  limitMonthNavigation = false,
 }: MonthlyCalendarProps) {
   const monthStartISO =
     getMonthStartISO(monthISO);
@@ -154,11 +187,28 @@ export default function MonthlyCalendar({
   const isCurrentMonth =
     monthStartISO === getMonthStartISO(todayISO);
 
+  const minimumMonthISO =
+    limitMonthNavigation && minimumDateISO
+      ? getMonthStartISO(minimumDateISO)
+      : '0001-01-01';
+
+  const maximumMonthISO =
+    limitMonthNavigation && maximumDateISO
+      ? getMonthStartISO(maximumDateISO)
+      : '9999-12-01';
+
+  const todayMonthISO =
+    getMonthStartISO(todayISO);
+
   const canGoPrevious =
-    monthStartISO > '0001-01-01';
+    monthStartISO > minimumMonthISO;
 
   const canGoNext =
-    monthStartISO < '9999-12-01';
+    monthStartISO < maximumMonthISO;
+
+  const canGoToday =
+    todayMonthISO >= minimumMonthISO &&
+    todayMonthISO <= maximumMonthISO;
 
   // ==================================================
   // NAVEGACIÓN
@@ -184,7 +234,11 @@ export default function MonthlyCalendar({
   }
 
   function handleToday() {
-    if (disabled || isCurrentMonth) {
+    if (
+      disabled ||
+      isCurrentMonth ||
+      !canGoToday
+    ) {
       return;
     }
 
@@ -253,10 +307,14 @@ export default function MonthlyCalendar({
         <Pressable
           style={[
             styles.todayButton,
-            (disabled || isCurrentMonth) &&
+            (disabled || isCurrentMonth || !canGoToday) &&
               styles.disabledButton,
           ]}
-          disabled={disabled || isCurrentMonth}
+          disabled={
+            disabled ||
+            isCurrentMonth ||
+            !canGoToday
+          }
           onPress={handleToday}
           accessibilityRole="button"
           accessibilityLabel="Volver al mes actual"
@@ -348,9 +406,23 @@ export default function MonthlyCalendar({
                 minimumDateISO !== undefined &&
                 day.dateISO < minimumDateISO;
 
+              const isAfterMaximumDate =
+                maximumDateISO !== undefined &&
+                day.dateISO > maximumDateISO;
+
+              const isExplicitlyDisabled =
+                disabledDates?.has(day.dateISO) === true;
+
+              const isOutsideMonthDisabled =
+                disableOutsideMonth &&
+                !day.isCurrentMonth;
+
               const isDisabled =
                 disabled ||
                 isBeforeMinimumDate ||
+                isAfterMaximumDate ||
+                isExplicitlyDisabled ||
+                isOutsideMonthDisabled ||
                 (
                   daysDisabled &&
                   day.isCurrentMonth
@@ -403,8 +475,15 @@ export default function MonthlyCalendar({
                       isToday &&
                         styles.todayDay,
 
-                      isBeforeMinimumDate &&
+                      (
+                        isBeforeMinimumDate ||
+                        isAfterMaximumDate ||
+                        isOutsideMonthDisabled
+                      ) &&
                         styles.disabledDay,
+
+                      isExplicitlyDisabled &&
+                        styles.unavailableDay,
                     ]}
                     disabled={isDisabled}
                     onPress={() => {
@@ -610,6 +689,10 @@ const styles = StyleSheet.create({
 
   disabledDay: {
     opacity: 0.35,
+  },
+
+  unavailableDay: {
+    opacity: 0.55,
   },
 
   dayIndicator: {

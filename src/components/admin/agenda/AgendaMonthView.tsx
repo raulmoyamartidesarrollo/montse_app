@@ -463,47 +463,51 @@ export default function AgendaMonthView({
 
         </View>
 
-        {selectedDay && counters ? (
+        {/* ESTADO DEL CENTRO */}
 
-          <>
+        {selectedDay ? (
 
-            <View style={styles.counters}>
-
-              <Counter
-                value={
-                  counters.total -
-                  counters.cancelled
-                }
-                label="Citas"
-              />
-
-              <View style={styles.counterDivider} />
-
-              <Counter
-                value={counters.available}
-                label="Disponibles"
-              />
-
-              <View style={styles.counterDivider} />
-
-              <Counter
-                value={counters.cancelled}
-                label="Canceladas"
-              />
-
-            </View>
-
-            <AgendaDayStatus
-              day={selectedDay}
-            />
-
-          </>
+          <AgendaDayStatus
+            day={selectedDay}
+          />
 
         ) : (
 
           <Text style={styles.noData}>
             Horario no disponible para esta fecha.
           </Text>
+
+        )}
+
+        {/* CONTADORES DE CITAS */}
+
+        {counters && (
+
+          <View style={styles.counters}>
+
+            <Counter
+              value={
+                counters.total -
+                counters.cancelled
+              }
+              label="Citas"
+            />
+
+            <View style={styles.counterDivider} />
+
+            <Counter
+              value={counters.available}
+              label="Disponibles"
+            />
+
+            <View style={styles.counterDivider} />
+
+            <Counter
+              value={counters.cancelled}
+              label="Canceladas"
+            />
+
+          </View>
 
         )}
 
