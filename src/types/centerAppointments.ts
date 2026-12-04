@@ -208,8 +208,33 @@ export interface CenterAppointmentSeries {
 // CREAR CITA
 // ==================================================
 
-export interface CreateCenterAppointmentInput {
-  clientId: string;
+/**
+ * Datos administrativos de un paciente nuevo
+ * creado durante una reserva desde la agenda.
+ */
+export interface QuickAppointmentPatientInput {
+  name: string;
+  surname: string;
+  phone?: string;
+  email?: string;
+}
+
+/**
+ * Una reserva debe utilizar un paciente existente
+ * o crear uno nuevo, pero nunca ambos.
+ */
+export type AppointmentPatientSelection =
+  | {
+      clientId: string;
+      newClient?: never;
+    }
+  | {
+      clientId?: never;
+      newClient: QuickAppointmentPatientInput;
+    };
+
+export type CreateCenterAppointmentInput =
+  AppointmentPatientSelection & {
   serviceId: string;
 
   dateISO: string;
@@ -229,7 +254,7 @@ export interface CreateCenterAppointmentInput {
   // Fechas disponibles aceptadas por el administrador.
   // El servidor comprobará nuevamente su disponibilidad.
   acceptedDates: string[];
-}
+};
 
 // ==================================================
 // CONSULTAR CITAS
@@ -302,6 +327,14 @@ export interface GetCenterAppointmentsResponse {
   appointments: CenterAgendaAppointment[];
 }
 
+export interface CreatedAppointmentPatient {
+  clientId: string;
+
+  // Null cuando se recupera una operacion
+  // que ya habia sido confirmada anteriormente.
+  linkingCode: string | null;
+}
+
 export interface CreateCenterAppointmentResponse {
   success: boolean;
 
@@ -314,21 +347,23 @@ export interface CreateCenterAppointmentResponse {
   totalRequested: number;
   totalCreated: number;
   totalSkipped: number;
+
+  createdPatient?: CreatedAppointmentPatient;
 }
 
 // ==================================================
 // PREVISUALIZAR CITA INDIVIDUAL O RECURRENTE
 // ==================================================
 
-export interface PreviewCenterAppointmentInput {
-  clientId: string;
+export type PreviewCenterAppointmentInput =
+  AppointmentPatientSelection & {
   serviceId: string;
 
   dateISO: string;
   startTime: string;
 
   recurrence?: AppointmentRecurrence;
-}
+};
 
 // ==================================================
 // RESULTADO DE DISPONIBILIDAD
@@ -392,7 +427,7 @@ export interface PreviewCenterAppointmentResponse {
 
   calculatedAt: string;
 
-  clientId: string;
+  clientId: string | null;
   serviceId: string;
 
   serviceName: string;

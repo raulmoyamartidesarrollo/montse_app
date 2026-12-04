@@ -172,28 +172,12 @@ export async function updateCenterClient(
   input: UpdateCenterClientInput
 ): Promise<UpdateCenterClientResponse> {
 
-  console.log('=== DEBUG UPDATE CLIENT ===');
-
   const { auth } = await import('../lib/firebase');
 
-  const currentUser = auth.currentUser;
-
-  console.log('Usuario autenticado:', currentUser?.uid ?? 'NINGUNO');
-  console.log('Email:', currentUser?.email ?? 'NINGUNO');
-
-  if (!currentUser) {
+  if (!auth.currentUser) {
     throw new Error(
       'No existe una sesión activa de Firebase Authentication.'
     );
-  }
-
-  try {
-    const token = await currentUser.getIdToken();
-
-    console.log('Token disponible:', Boolean(token));
-  } catch (error) {
-    console.error('Error obteniendo token:', error);
-    throw error;
   }
 
   const callable = httpsCallable<
@@ -284,4 +268,83 @@ export async function regenerateClientLinkingCode(
   }
 
   return response.data;
+}
+
+/**
+ * Búsqueda paginada de pacientes por nombre,
+ * apellidos o teléfono.
+ */
+export interface SearchCenterClientsInput {
+  query: string;
+  pageSize?: number;
+  cursor?: string | null;
+}
+
+export interface SearchCenterClientsPagination {
+  hasMore: boolean;
+  nextCursor: string | null;
+  scanLimitReached: boolean;
+}
+
+export interface SearchCenterClientsResponse {
+  success: true;
+  clients: CenterClient[];
+  pagination: SearchCenterClientsPagination;
+}
+
+export async function searchCenterClients(
+  input: SearchCenterClientsInput
+): Promise<SearchCenterClientsResponse> {
+
+  const query = input.query.trim();
+
+  if (Array.from(query).length < 2) {
+    throw new Error(
+      'Introduce al menos dos caracteres.'
+    );
+  }
+
+  const callable = httpsCallable<
+    SearchCenterClientsInput,
+    SearchCenterClientsResponse
+  >(functions, 'searchCenterClients');
+
+  const response = await callable({
+    query,
+    pageSize: input.pageSize ?? 20,
+    cursor: input.cursor ?? null,
+  });
+
+  const data = response.data;
+
+  if (
+    !data ||
+    data.success !== true ||
+    !Array.isArray(data.clients) ||
+    !data.pagination ||
+    typeof data.pagination.hasMore !== 'boolean' ||
+    typeof data.pagination.scanLimitReached !== 'boolean'
+  ) {
+    throw new Error(
+      'La respuesta del buscador no es válida.'
+    );
+  }
+
+  const { hasMore, nextCursor } = data.pagination;
+
+  if (
+    (hasMore && (
+      typeof nextCursor !== 'string' ||
+      nextCursor.length === 0 ||
+      nextCursor.length > 16384 ||
+      !/^[A-Za-z0-9_-]+$/.test(nextCursor)
+    )) ||
+    (!hasMore && nextCursor !== null)
+  ) {
+    throw new Error(
+      'La paginación del buscador no es válida.'
+    );
+  }
+
+  return data;
 }

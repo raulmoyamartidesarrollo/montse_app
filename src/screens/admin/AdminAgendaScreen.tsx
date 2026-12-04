@@ -5,6 +5,7 @@ import React, {
 } from 'react';
 
 import {
+  Share,
   ActivityIndicator,
   Alert,
   AppState,
@@ -964,17 +965,101 @@ export default function AdminAgendaScreen() {
               (previous) => previous + 1
             );
 
-            Alert.alert(
+            const successTitle =
               result.totalCreated === 1
                 ? 'Cita creada'
-                : 'Citas creadas',
+                : 'Citas creadas';
 
+            const successMessage =
               result.totalSkipped > 0
                 ? `${result.totalCreated} citas guardadas. ` +
                   `${result.totalSkipped} fechas omitidas.`
                 : result.totalCreated === 1
                   ? 'La cita se ha guardado correctamente.'
-                  : `Se han guardado ${result.totalCreated} citas.`
+                  : `Se han guardado ${result.totalCreated} citas.`;
+
+            const createdPatient = result.createdPatient;
+
+            // Reserva de un paciente existente.
+            if (!createdPatient) {
+
+              Alert.alert(
+                successTitle,
+                successMessage
+              );
+
+              return;
+            }
+
+            // Operacion recuperada tras un reintento.
+            // El codigo original no se almacena en texto legible.
+            const linkingCode = createdPatient.linkingCode;
+
+            if (!linkingCode) {
+
+              Alert.alert(
+                'Paciente y reserva creados',
+                successMessage +
+                  '\n\nLa ficha del paciente se ha creado correctamente.' +
+                  '\n\nPuedes generar un nuevo código de vinculación desde el directorio de pacientes.'
+              );
+
+              return;
+            }
+
+            // Alta rapida confirmada por primera vez.
+            Alert.alert(
+              'Paciente y reserva creados',
+
+              successMessage +
+                '\n\nLa ficha del paciente se ha creado correctamente.' +
+                '\n\nCÓDIGO DE VINCULACIÓN:' +
+                `\n\n${linkingCode}` +
+                '\n\nConserva este código antes de cerrar.',
+
+              [
+                {
+                  text: 'Cerrar',
+                  style: 'cancel',
+                },
+                {
+                  text: 'Compartir código',
+
+                  onPress: () => {
+
+                    void Share.share({
+                      message:
+                        'Hola, tu centro de fisioterapia ya tiene preparada tu ficha.' +
+                        '\n\nCuando esté disponible la vinculación de pacientes en la aplicación, podrás utilizar este código:' +
+                        `\n\n${linkingCode}` +
+                        '\n\nGuárdalo y no lo compartas con otras personas.',
+                    })
+                      .then((shareResult) => {
+
+                        if (
+                          shareResult.action ===
+                          Share.dismissedAction
+                        ) {
+
+                          Alert.alert(
+                            'Código de vinculación',
+                            linkingCode
+                          );
+                        }
+                      })
+                      .catch(() => {
+
+                        Alert.alert(
+                          'No se ha podido compartir',
+                          `Código de vinculación: ${linkingCode}`
+                        );
+                      });
+                  },
+                },
+              ],
+              {
+                cancelable: false,
+              }
             );
           }}
         />

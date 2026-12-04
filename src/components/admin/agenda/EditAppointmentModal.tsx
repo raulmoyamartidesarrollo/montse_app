@@ -27,7 +27,7 @@ import { colors } from '../../../theme/colors';
 import DatePicker from '../schedules/DatePicker';
 
 import {
-  getCenterClients,
+  searchCenterClients,
   type CenterClient,
 } from '../../../services/clients';
 
@@ -170,6 +170,31 @@ export default function EditAppointmentModal({
   const [clients, setClients] =
     useState<CenterClient[]>([]);
 
+  const [selectedPatient, setSelectedPatient] =
+    useState<CenterClient | null>(null);
+
+  const [patientSearchLoading, setPatientSearchLoading] =
+    useState(false);
+
+  const [patientSearchError, setPatientSearchError] =
+    useState<string | null>(null);
+
+  const [patientSearchCursor, setPatientSearchCursor] =
+    useState<string | null>(null);
+
+  const [patientSearchHasMore, setPatientSearchHasMore] =
+    useState(false);
+
+  const [patientSearchCompleted, setPatientSearchCompleted] =
+    useState(false);
+
+  const [patientSearchVersion, setPatientSearchVersion] =
+    useState(0);
+
+  const patientSearchRequestRef = useRef(0);
+
+  const patientSearchBusyRef = useRef(false);
+
   const [services, setServices] =
     useState<CenterService[]>([]);
 
@@ -250,21 +275,10 @@ export default function EditAppointmentModal({
     setLoading(true);
     setLoadError(null);
 
-    Promise.all([
-      getCenterClients(),
-      getCenterServices(),
-    ])
-      .then(([clientList, serviceList]) => {
+    getCenterServices()
+      .then((serviceList) => {
 
         if (!active) return;
-
-        setClients(
-          clientList.filter(
-            (client) =>
-              client.status === 'active' &&
-              client.deleted === false
-          )
-        );
 
         setServices(
           serviceList.filter(
@@ -296,6 +310,194 @@ export default function EditAppointmentModal({
     };
 
   }, [loadVersion]);
+
+  // ==================================================
+  // BUSQUEDA REMOTA DE PACIENTES
+  // ==================================================
+
+  useEffect(() => {
+
+    const requestId = ++patientSearchRequestRef.current;
+
+    let active = true;
+
+    patientSearchBusyRef.current = false;
+
+    setClients([]);
+    setPatientSearchCursor(null);
+    setPatientSearchHasMore(false);
+    setPatientSearchError(null);
+    setPatientSearchCompleted(false);
+    setPatientSearchLoading(false);
+
+    const query = search.trim();
+
+    if (
+      selector !== 'patient' ||
+      patientLocked ||
+      editingSeries ||
+      !editable ||
+      Array.from(query).length < 2
+    ) {
+      return;
+    }
+
+    setPatientSearchLoading(true);
+
+    const timer = setTimeout(async () => {
+
+      patientSearchBusyRef.current = true;
+
+      try {
+
+        const result = await searchCenterClients({
+          query,
+          pageSize: 20,
+        });
+
+        if (
+          !active ||
+          !mountedRef.current ||
+          patientSearchRequestRef.current !== requestId
+        ) {
+          return;
+        }
+
+        setClients(
+          result.clients.filter(
+            (client) => client.deleted === false
+          )
+        );
+
+        setPatientSearchCursor(
+          result.pagination.nextCursor
+        );
+
+        setPatientSearchHasMore(
+          result.pagination.hasMore
+        );
+
+        setPatientSearchCompleted(true);
+
+      } catch (searchError) {
+
+        if (
+          active &&
+          mountedRef.current &&
+          patientSearchRequestRef.current === requestId
+        ) {
+          setPatientSearchError(
+            (searchError instanceof Error ? searchError.message : 'No se ha podido buscar pacientes.')
+          );
+        }
+
+      } finally {
+
+        if (
+          active &&
+          mountedRef.current &&
+          patientSearchRequestRef.current === requestId
+        ) {
+          patientSearchBusyRef.current = false;
+          setPatientSearchLoading(false);
+        }
+
+      }
+
+    }, 350);
+
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      patientSearchRequestRef.current += 1;
+      patientSearchBusyRef.current = false;
+    };
+
+  }, [selector, search, patientSearchVersion, patientLocked, editingSeries, editable]);
+
+  async function loadMorePatients() {
+
+    if (
+      selector !== 'patient' ||
+      patientLocked ||
+      editingSeries ||
+      !editable ||
+      patientSearchBusyRef.current ||
+      patientSearchLoading ||
+      !patientSearchHasMore ||
+      !patientSearchCursor
+    ) {
+      return;
+    }
+
+    const requestId = patientSearchRequestRef.current;
+
+    patientSearchBusyRef.current = true;
+
+    setPatientSearchLoading(true);
+    setPatientSearchError(null);
+
+    try {
+
+      const result = await searchCenterClients({
+        query: search.trim(),
+        pageSize: 20,
+        cursor: patientSearchCursor,
+      });
+
+      if (
+        !mountedRef.current ||
+        patientSearchRequestRef.current !== requestId
+      ) {
+        return;
+      }
+
+      setClients((previous) => {
+
+        const patients = new Map(
+          previous.map((client) => [client.id, client])
+        );
+
+        for (const client of result.clients) {
+          if (client.deleted === false) {
+            patients.set(client.id, client);
+          }
+        }
+
+        return Array.from(patients.values());
+      });
+
+      setPatientSearchCursor(
+        result.pagination.nextCursor
+      );
+
+      setPatientSearchHasMore(
+        result.pagination.hasMore
+      );
+
+    } catch (searchError) {
+
+      if (
+        mountedRef.current &&
+        patientSearchRequestRef.current === requestId
+      ) {
+        setPatientSearchError(
+          (searchError instanceof Error ? searchError.message : 'No se han podido cargar más pacientes.')
+        );
+      }
+
+    } finally {
+
+      if (
+        mountedRef.current &&
+        patientSearchRequestRef.current === requestId
+      ) {
+        patientSearchBusyRef.current = false;
+        setPatientSearchLoading(false);
+      }
+
+    }
+  }
 
   // ==================================================
   // DISPONIBILIDAD
@@ -398,9 +600,10 @@ export default function EditAppointmentModal({
   // DATOS SELECCIONADOS
   // ==================================================
 
-  const selectedClient = clients.find(
-    (client) => client.id === clientId
-  );
+  const selectedClient =
+    selectedPatient?.id === clientId
+      ? selectedPatient
+      : undefined;
 
   const selectedService = services.find(
     (service) => service.serviceId === serviceId
@@ -423,17 +626,7 @@ export default function EditAppointmentModal({
       ? appointment.priceCents
       : selectedService?.priceCents;
 
-  const filteredClients = useMemo(() => {
-
-    const query = normalizeSearch(search);
-
-    return clients.filter((client) =>
-      normalizeSearch(
-        `${client.name} ${client.surname}`
-      ).includes(query)
-    );
-
-  }, [clients, search]);
+  const filteredClients = clients;
 
   const filteredServices = useMemo(() => {
 
@@ -469,7 +662,14 @@ export default function EditAppointmentModal({
     dateISO >= todayISO &&
     dateISO <= maximumDateISO &&
     slotsDateISO === dateISO &&
-    Boolean(selectedClient) &&
+    (
+      clientId === appointment.clientId ||
+      (
+        Boolean(selectedClient) &&
+        selectedClient?.status === 'active' &&
+        selectedClient?.deleted === false
+      )
+    ) &&
     (
       !patientLocked ||
       clientId === appointment.clientId
@@ -856,10 +1056,28 @@ export default function EditAppointmentModal({
         <TextInput
           style={styles.input}
           value={search}
-          onChangeText={setSearch}
+          onChangeText={(value) => {
+
+            if (selector === 'patient') {
+
+              patientSearchRequestRef.current += 1;
+
+              setClients([]);
+              setPatientSearchCompleted(false);
+              setPatientSearchCursor(null);
+              setPatientSearchHasMore(false);
+              setPatientSearchError(null);
+              setPatientSearchLoading(
+                Array.from(value.trim()).length >= 2
+              );
+            }
+
+            setSearch(value);
+          }}
+          maxLength={100}
           placeholder={
             selector === 'patient'
-              ? 'Buscar nombre o apellidos...'
+              ? 'Buscar nombre, apellidos o teléfono...'
               : 'Buscar servicio...'
           }
           placeholderTextColor={colors.textMuted}
@@ -869,59 +1087,148 @@ export default function EditAppointmentModal({
 
         {selector === 'patient' ? (
 
-          filteredClients.length > 0 ? (
+          <>
 
-            filteredClients.map((client) => (
+            {Array.from(search.trim()).length < 2 && (
+              <Text style={styles.mutedText}>
+                Introduce al menos dos caracteres para buscar pacientes.
+              </Text>
+            )}
 
-              <Pressable
-                key={client.id}
-                accessibilityRole="button"
-                onPress={() => {
-                  setClientId(client.id);
-                  setSelector(null);
-                  setSearch('');
-                }}
-                style={styles.option}
-              >
+            {filteredClients.map((client) => {
 
-                <Ionicons
-                  name="person-outline"
-                  size={20}
-                  color={colors.primary}
-                />
+              const selectable =
+                editable &&
+                !patientLocked &&
+                !editingSeries &&
+                client.status === 'active' &&
+                client.deleted === false;
 
-                <View style={styles.optionContent}>
+              return (
 
-                  <Text style={styles.optionTitle}>
-                    {client.name} {client.surname}
-                  </Text>
+                <Pressable
+                  key={client.id}
+                  accessibilityRole="button"
+                  accessibilityState={{
+                    disabled: !selectable,
+                    selected: client.id === clientId,
+                  }}
+                  disabled={!selectable}
+                  onPress={() => {
 
-                  {client.phone ? (
-                    <Text style={styles.mutedText}>
-                      {client.phone}
-                    </Text>
-                  ) : null}
+                    if (!selectable) return;
 
-                </View>
+                    setSelectedPatient(client);
+                    setClientId(client.id);
+                    setSelector(null);
+                    setSearch('');
+                  }}
+                  style={[
+                    styles.option,
+                    !selectable && styles.disabledButton,
+                  ]}
+                >
 
-                {client.id === clientId && (
                   <Ionicons
-                    name="checkmark-circle"
-                    size={21}
-                    color={colors.secondary}
+                    name="person-outline"
+                    size={20}
+                    color={colors.primary}
                   />
-                )}
 
-              </Pressable>
-            ))
+                  <View style={styles.optionContent}>
 
-          ) : (
+                    <Text style={styles.optionTitle}>
+                      {client.name} {client.surname}
+                    </Text>
 
-            <Text style={styles.mutedText}>
-              No se han encontrado pacientes activos.
-            </Text>
+                    {client.phone ? (
+                      <Text style={styles.mutedText}>
+                        {client.phone}
+                      </Text>
+                    ) : null}
 
-          )
+                    {!selectable && (
+                      <Text style={styles.errorText}>
+                        Paciente no disponible para selección
+                      </Text>
+                    )}
+
+                  </View>
+
+                  {client.id === clientId && (
+                    <Ionicons
+                      name="checkmark-circle"
+                      size={21}
+                      color={colors.secondary}
+                    />
+                  )}
+
+                </Pressable>
+              );
+            })}
+
+            {patientSearchLoading && (
+              <View style={styles.infoCard}>
+                <ActivityIndicator color={colors.primary} />
+                <Text style={styles.mutedText}>
+                  Buscando pacientes...
+                </Text>
+              </View>
+            )}
+
+            {patientSearchError && (
+              <View style={styles.warningCard}>
+
+                <Text style={styles.errorText}>
+                  {patientSearchError}
+                </Text>
+
+                <Pressable
+                  accessibilityRole="button"
+                  style={styles.secondaryButton}
+                  onPress={() =>
+                    setPatientSearchVersion(
+                      (previous) => previous + 1
+                    )
+                  }
+                >
+                  <Text style={styles.secondaryButtonText}>
+                    Repetir búsqueda
+                  </Text>
+                </Pressable>
+
+              </View>
+            )}
+
+            {!patientSearchLoading &&
+              !patientSearchError &&
+              patientSearchCompleted &&
+              filteredClients.length === 0 &&
+              !patientSearchHasMore && (
+
+                <Text style={styles.mutedText}>
+                  No se han encontrado pacientes.
+                </Text>
+
+            )}
+
+            {!patientSearchLoading &&
+              !patientSearchError &&
+              patientSearchHasMore && (
+
+                <Pressable
+                  accessibilityRole="button"
+                  style={styles.secondaryButton}
+                  onPress={() => void loadMorePatients()}
+                >
+                  <Text style={styles.secondaryButtonText}>
+                    Cargar más pacientes
+                  </Text>
+                </Pressable>
+
+            )}
+
+          </>
 
         ) : (
 
@@ -1118,7 +1425,8 @@ export default function EditAppointmentModal({
           </Text>
         )}
 
-        {!selectedClient && (
+        {clientId !== appointment.clientId &&
+          !selectedClient && (
           <Text style={styles.errorText}>
             El paciente seleccionado no figura entre
             los pacientes activos recuperados.

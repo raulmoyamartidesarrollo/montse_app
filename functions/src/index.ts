@@ -1,4 +1,13 @@
+import { serializeCenterClient } from "./clients/clientSerializer";
+import { buildClientSearchIndexData } from "./clients/clientSearchData";
+
 import { onCall, HttpsError } from "firebase-functions/v2/https";
+import { defineSecret } from "firebase-functions/params";
+
+import {
+  searchCenterClientsService,
+} from "./clients/clientSearch";
+
 import { initializeApp } from "firebase-admin/app";
 import {
   getFirestore,
@@ -82,6 +91,18 @@ initializeApp();
 const db = getFirestore("default");
 
 const CENTER_ID = "montse-main";
+
+/**
+ * Clave criptografica para firmar los cursores
+ * del buscador de pacientes.
+ *
+ * Su valor se almacena en Secret Manager.
+ * Nunca se incluye en el repositorio.
+ */
+const CLIENT_SEARCH_CURSOR_SECRET = defineSecret(
+  "CLIENT_SEARCH_CURSOR_SECRET"
+);
+
 
 
 /**
@@ -2600,69 +2621,13 @@ export const getCenterClients = onCall(
 
     const snapshot = await query.limit(100).get();
 
- const clients = snapshot.docs.map((document) => {
-  const data = document.data();
-
-  // La vinculación solo se considera completada
-  // cuando existe una cuenta asociada.
-  const isLinked =
-    typeof data.userId === "string" &&
-    data.userId.length > 0;
-
-  let linkingStatus: "linked" | "pending" | "none" = "none";
-
-  if (isLinked) {
-    linkingStatus = "linked";
-  } else if (
-    data.linking?.status === "pending" &&
-    typeof data.linking?.codeHash === "string"
-  ) {
-    linkingStatus = "pending";
-  }
-
-  return {
-    id: document.id,
-
-    name:
-      typeof data.name === "string"
-        ? data.name
-        : "",
-
-    surname:
-      typeof data.surname === "string"
-        ? data.surname
-        : "",
-
-    phone:
-      typeof data.phone === "string"
-        ? data.phone
-        : "",
-
-    email:
-      typeof data.email === "string"
-        ? data.email
-        : "",
-
-    status:
-      data.status === "inactive"
-        ? "inactive"
-        : "active",
-
-    isTest: data.isTest === true,
-
-    // Papelera de pacientes.
-    deleted: data.deleted === true,
-
-    // Estado de vinculación.
-    linkingStatus,
-
-    // Fecha de vinculación, si existe.
-    linkedAt:
-      isLinked && data.linking?.usedAt instanceof Timestamp
-        ? data.linking.usedAt.toDate().toISOString()
-        : null,
-  };
-});
+    const clients = snapshot.docs.map(
+      (document) =>
+        serializeCenterClient(
+          document.id,
+          document.data()
+        )
+    );
 
     return {
       success: true,
@@ -2670,6 +2635,99 @@ export const getCenterClients = onCall(
     };
   }
 );
+
+/**
+ * Busca pacientes del centro mediante indices Firestore.
+ *
+ * Owner: pacientes reales y de prueba.
+ * Developer: exclusivamente pacientes de prueba.
+ *
+ * Utiliza cursores firmados para continuar la busqueda.
+ * No modifica documentos de Firestore.
+ */
+export const searchCenterClients = onCall(
+  {
+    region: "europe-west1",
+
+    enforceAppCheck: false,
+
+    memory: "256MiB",
+
+    timeoutSeconds: 30,
+
+    secrets: [
+      CLIENT_SEARCH_CURSOR_SECRET,
+    ],
+  },
+
+  async (request) => {
+
+    // ------------------------------------------------
+    // AUTENTICACION
+    // ------------------------------------------------
+
+    if (!request.auth) {
+
+      throw new HttpsError(
+        "unauthenticated",
+        "Debes iniciar sesión."
+      );
+    }
+
+    const uid = request.auth.uid;
+
+    // ------------------------------------------------
+    // COMPROBAR ESTADO DE LA CUENTA
+    // ------------------------------------------------
+
+    const userRecord =
+      await getAuth().getUser(uid);
+
+    if (userRecord.disabled) {
+
+      throw new HttpsError(
+        "permission-denied",
+        "La cuenta está deshabilitada."
+      );
+    }
+
+    // ------------------------------------------------
+    // REFERENCIAS CONTROLADAS POR EL BACKEND
+    // ------------------------------------------------
+
+    const userRef = db
+
+      .collection("users")
+
+      .doc(uid);
+
+    const centerRef = db
+
+      .collection("centers")
+
+      .doc(CENTER_ID);
+
+    // ------------------------------------------------
+    // SERVICIO DE BUSQUEDA
+    // ------------------------------------------------
+
+    return searchCenterClientsService(
+
+      centerRef,
+
+      userRef,
+
+      uid,
+
+      CENTER_ID,
+
+      request.data,
+
+      CLIENT_SEARCH_CURSOR_SECRET.value()
+    );
+  }
+);
+
 /**
  * Registra un paciente manualmente.
  *
@@ -2840,14 +2898,16 @@ export const updateCenterClient = onCall(
       );
     }
 
-    if (!name || !surname || !phone) {
+    // Los pacientes creados desde la agenda pueden
+    // tener datos administrativos pendientes.
+    if (!name) {
       throw new HttpsError(
         "invalid-argument",
-        "Nombre, apellidos y teléfono son obligatorios."
+        "El nombre del paciente es obligatorio."
       );
     }
 
-    if (!/^\+?[0-9\s()-]{7,30}$/.test(phone)) {
+    if (phone && !/^\+?[0-9\s()-]{7,30}$/.test(phone)) {
       throw new HttpsError(
         "invalid-argument",
         "El teléfono no tiene un formato válido."
@@ -2930,6 +2990,13 @@ export const updateCenterClient = onCall(
         surname,
         phone,
         email,
+
+        search: buildClientSearchIndexData({
+          name,
+          surname,
+          phone,
+        }),
+
         updatedBy: uid,
         updatedAt: FieldValue.serverTimestamp(),
       });

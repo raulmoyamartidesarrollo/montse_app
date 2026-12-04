@@ -45,6 +45,7 @@ import {
   CenterClient,
   deleteCenterClient,
   getCenterClients,
+  searchCenterClients,
   restoreCenterClient,
   setCenterClientStatus,
   regenerateClientLinkingCode,
@@ -207,6 +208,48 @@ const [generatedCodeExpiresAt, setGeneratedCodeExpiresAt] =
 
   const [search, setSearch] = useState('');
 
+  const [remoteClients, setRemoteClients] =
+    useState<CenterClient[]>([]);
+
+  const [remoteLoading, setRemoteLoading] =
+    useState(false);
+
+  const [remoteError, setRemoteError] =
+    useState<string | null>(null);
+
+  const [remoteCursor, setRemoteCursor] =
+    useState<string | null>(null);
+
+  const [remoteHasMore, setRemoteHasMore] =
+    useState(false);
+
+  const [remoteCompleted, setRemoteCompleted] =
+    useState(false);
+
+  const [remoteRevision, setRemoteRevision] =
+    useState(0);
+
+  const remoteRequestRef = useRef(0);
+
+  const remoteBusyRef = useRef(false);
+
+  const directoryMountedRef = useRef(true);
+
+  const [remoteSelectedClient, setRemoteSelectedClient] =
+    useState<CenterClient | null>(null);
+
+  const normalizedDirectoryQuery = search.trim();
+
+  const remoteSearchEnabled =
+    patientView === 'patients' &&
+    Array.from(normalizedDirectoryQuery).length >= 2 &&
+    !normalizedDirectoryQuery.includes('@');
+
+  const shortSearch =
+    patientView === 'patients' &&
+    Array.from(normalizedDirectoryQuery).length === 1;
+
+
   const [selectedClientId, setSelectedClientId] =
     useState<string | null>(null);
 
@@ -301,6 +344,12 @@ const [updatingStatusClientId, setUpdatingStatusClientId] =
         const result = await getCenterClients();
 
         setClients(result);
+
+        remoteRequestRef.current += 1;
+        remoteBusyRef.current = false;
+
+        setRemoteRevision((previous) => previous + 1);
+
       } catch (err) {
         console.error('Error cargando pacientes:', err);
 
@@ -320,6 +369,266 @@ const [updatingStatusClientId, setUpdatingStatusClientId] =
       void loadClients();
     }, [loadClients])
   );
+
+  // ==================================================
+  // BUSQUEDA REMOTA DEL DIRECTORIO
+  // ==================================================
+
+  useEffect(() => {
+    directoryMountedRef.current = true;
+
+    return () => {
+      directoryMountedRef.current = false;
+      remoteRequestRef.current += 1;
+      remoteBusyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+
+    const requestId = ++remoteRequestRef.current;
+
+    let active = true;
+
+    remoteBusyRef.current = false;
+
+    setRemoteClients([]);
+    setRemoteCursor(null);
+    setRemoteHasMore(false);
+    setRemoteError(null);
+    setRemoteCompleted(false);
+    setRemoteLoading(false);
+
+    if (!remoteSearchEnabled) {
+      return;
+    }
+
+    setRemoteLoading(true);
+    remoteBusyRef.current = true;
+
+    const timer = setTimeout(async () => {
+
+      try {
+
+        const result = await searchCenterClients({
+          query: normalizedDirectoryQuery,
+          pageSize: 20,
+        });
+
+        if (
+          !active ||
+          !directoryMountedRef.current ||
+          requestId !== remoteRequestRef.current
+        ) {
+          return;
+        }
+
+        const patients = result.clients.filter(
+          (client) => !client.deleted
+        );
+
+        setRemoteClients(patients);
+
+        setRemoteSelectedClient((previous) =>
+          previous
+            ? patients.find(
+                (client) => client.id === previous.id
+              ) ?? previous
+            : null
+        );
+
+        setRemoteCursor(result.pagination.nextCursor);
+        setRemoteHasMore(result.pagination.hasMore);
+        setRemoteCompleted(true);
+
+      } catch (failure) {
+
+        if (
+          active &&
+          directoryMountedRef.current &&
+          requestId === remoteRequestRef.current
+        ) {
+
+          setRemoteError(
+            failure instanceof Error
+              ? failure.message
+              : 'No se han podido buscar pacientes.'
+          );
+        }
+
+      } finally {
+
+        if (
+          active &&
+          directoryMountedRef.current &&
+          requestId === remoteRequestRef.current
+        ) {
+
+          remoteBusyRef.current = false;
+          setRemoteLoading(false);
+        }
+      }
+
+    }, 350);
+
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      remoteRequestRef.current += 1;
+      remoteBusyRef.current = false;
+    };
+
+  }, [
+    remoteSearchEnabled,
+    normalizedDirectoryQuery,
+    remoteRevision,
+  ]);
+
+  async function loadMoreRemoteClients() {
+
+    if (
+      !remoteSearchEnabled ||
+      remoteBusyRef.current ||
+      remoteLoading ||
+      !remoteHasMore ||
+      !remoteCursor
+    ) {
+      return;
+    }
+
+    const requestId = remoteRequestRef.current;
+
+    remoteBusyRef.current = true;
+
+    setRemoteLoading(true);
+    setRemoteError(null);
+
+    try {
+
+      const result = await searchCenterClients({
+        query: normalizedDirectoryQuery,
+        pageSize: 20,
+        cursor: remoteCursor,
+      });
+
+      if (
+        !directoryMountedRef.current ||
+        requestId !== remoteRequestRef.current
+      ) {
+        return;
+      }
+
+      const patients = result.clients.filter(
+        (client) => !client.deleted
+      );
+
+      setRemoteClients((previous) => {
+
+        const merged = new Map(
+          previous.map((client) => [
+            client.id,
+            client,
+          ])
+        );
+
+        for (const client of patients) {
+          merged.set(client.id, client);
+        }
+
+        return Array.from(merged.values());
+      });
+
+      setRemoteSelectedClient((previous) =>
+        previous
+          ? patients.find(
+              (client) => client.id === previous.id
+            ) ?? previous
+          : null
+      );
+
+      setRemoteCursor(result.pagination.nextCursor);
+      setRemoteHasMore(result.pagination.hasMore);
+      setRemoteCompleted(true);
+
+    } catch (failure) {
+
+      if (
+        directoryMountedRef.current &&
+        requestId === remoteRequestRef.current
+      ) {
+
+        setRemoteError(
+          failure instanceof Error
+            ? failure.message
+            : 'No se han podido cargar mas pacientes.'
+        );
+      }
+
+    } finally {
+
+      if (
+        directoryMountedRef.current &&
+        requestId === remoteRequestRef.current
+      ) {
+
+        remoteBusyRef.current = false;
+        setRemoteLoading(false);
+      }
+    }
+  }
+
+  function synchronizePatient(
+    clientId: string,
+    changes: Partial<Omit<CenterClient, 'id'>>
+  ) {
+
+    remoteRequestRef.current += 1;
+    remoteBusyRef.current = false;
+
+    const updatePatient = (client: CenterClient) =>
+      client.id === clientId
+        ? { ...client, ...changes }
+        : client;
+
+    setClients((previous) =>
+      previous.map(updatePatient)
+    );
+
+    setRemoteClients((previous) =>
+      previous
+        .map(updatePatient)
+        .filter((client) => !client.deleted)
+    );
+
+    setRemoteSelectedClient((previous) =>
+      previous ? updatePatient(previous) : null
+    );
+
+    setRemoteLoading(false);
+    setRemoteRevision((previous) => previous + 1);
+  }
+
+  function changeDirectorySearch(value: string) {
+
+    // Si la consulta normalizada no cambia,
+    // conservar los resultados y las peticiones activas.
+    if (value.trim() === normalizedDirectoryQuery) {
+      setSearch(value);
+      return;
+    }
+
+    remoteRequestRef.current += 1;
+    remoteBusyRef.current = false;
+
+    setRemoteClients([]);
+    setRemoteCursor(null);
+    setRemoteHasMore(false);
+    setRemoteCompleted(false);
+    setRemoteError(null);
+    setRemoteLoading(false);
+
+    setSearch(value);
+  }
 
   const visibleClients = useMemo(
     () => clients.filter((client) => !client.deleted),
@@ -350,12 +659,19 @@ const [updatingStatusClientId, setUpdatingStatusClientId] =
   const currentClients =
     patientView === 'trash'
       ? deletedClients
-      : visibleClients;
+      : remoteSearchEnabled
+        ? remoteClients
+        : shortSearch
+          ? []
+          : visibleClients;
 
   const filteredClients = useMemo(() => {
     return currentClients
       .filter((client) => {
-        if (!matchesSearch(client, search)) {
+        if (
+          !remoteSearchEnabled &&
+          !matchesSearch(client, search)
+        ) {
           return false;
         }
 
@@ -393,14 +709,28 @@ const [updatingStatusClientId, setUpdatingStatusClientId] =
     search,
     selectedFilter,
     patientView,
+    remoteSearchEnabled,
   ]);
 
   const selectedClient = useMemo(
     () =>
+      remoteClients.find(
+        (client) => client.id === selectedClientId
+      ) ??
       clients.find(
         (client) => client.id === selectedClientId
-      ) ?? null,
-    [clients, selectedClientId]
+      ) ??
+      (
+        remoteSelectedClient?.id === selectedClientId
+          ? remoteSelectedClient
+          : null
+      ),
+    [
+      clients,
+      remoteClients,
+      remoteSelectedClient,
+      selectedClientId,
+    ]
   );
 
   const packageClientId =
@@ -568,13 +898,9 @@ const handleOpenClinicalHistory = () => {
 
                   await deleteCenterClient(client.id);
 
-                  setClients((previous) =>
-                    previous.map((item) =>
-                      item.id === client.id
-                        ? { ...item, deleted: true }
-                        : item
-                    )
-                  );
+                  synchronizePatient(client.id, {
+                    deleted: true,
+                  });
 
                   setSelectedClientId(null);
 
@@ -625,13 +951,9 @@ const handleOpenClinicalHistory = () => {
 
                   await restoreCenterClient(client.id);
 
-                  setClients((previous) =>
-                    previous.map((item) =>
-                      item.id === client.id
-                        ? { ...item, deleted: false }
-                        : item
-                    )
-                  );
+                  synchronizePatient(client.id, {
+                    deleted: false,
+                  });
 
                   setSelectedClientId(null);
 
@@ -698,13 +1020,9 @@ const handleChangePatientStatus = useCallback(
                   status: newStatus,
                 });
 
-                setClients((previous) =>
-                  previous.map((item) =>
-                    item.id === client.id
-                      ? { ...item, status: newStatus }
-                      : item
-                  )
-                );
+                synchronizePatient(client.id, {
+                  status: newStatus,
+                });
 
                 Alert.alert(
                   'Estado actualizado',
@@ -776,6 +1094,11 @@ const handleRegenerateLinkingCode = (
                 response.expiresAt
               );
 
+              synchronizePatient(client.id, {
+                linkingStatus: 'pending',
+                linkedAt: null,
+              });
+
               await loadClients(true);
             } catch (error) {
               console.error(
@@ -807,6 +1130,10 @@ const handleRegenerateLinkingCode = (
         onPress={() => {
   setGeneratedLinkingCode(null);
   setGeneratedCodeExpiresAt(null);
+  setRemoteSelectedClient(
+    remoteSearchEnabled ? item : null
+  );
+
   setSelectedClientId(item.id);
 }}
       >
@@ -1036,7 +1363,8 @@ const handleRegenerateLinkingCode = (
             placeholder="Nombre, apellidos, teléfono o email"
             placeholderTextColor={colors.textMuted}
             value={search}
-            onChangeText={setSearch}
+            onChangeText={changeDirectorySearch}
+            maxLength={100}
             autoCapitalize="none"
             autoCorrect={false}
             returnKeyType="search"
@@ -1044,7 +1372,7 @@ const handleRegenerateLinkingCode = (
 
           {search.length > 0 && (
             <Pressable
-              onPress={() => setSearch('')}
+              onPress={() => changeDirectorySearch('')}
             >
               <Ionicons
                 name="close-circle"
@@ -1109,7 +1437,9 @@ const handleRegenerateLinkingCode = (
           </Text>
 
           <Text style={styles.listCount}>
-            {filteredClients.length} resultados
+            {filteredClients.length}
+            {remoteSearchEnabled && remoteHasMore ? '+' : ''}
+            {' resultados'}
           </Text>
         </View>
       </View>
@@ -1119,7 +1449,11 @@ const handleRegenerateLinkingCode = (
   return (
     <View style={styles.container}>
       <FlatList
-        data={error ? [] : filteredClients}
+        data={
+          !remoteSearchEnabled && error
+            ? []
+            : filteredClients
+        }
         keyExtractor={(item) => item.id}
         renderItem={renderPatient}
         ListHeaderComponent={listHeader}
@@ -1139,7 +1473,36 @@ const handleRegenerateLinkingCode = (
         }
         ListEmptyComponent={
           <View style={styles.emptyCard}>
-            {loading ? (
+            {shortSearch ? (
+              <Text style={styles.emptyDescription}>
+                Introduce al menos dos caracteres.
+              </Text>
+            ) : remoteSearchEnabled ? (
+              <>
+                {remoteLoading ? (
+                  <ActivityIndicator
+                    size="large"
+                    color={colors.primary}
+                  />
+                ) : remoteError ? (
+                  <Text style={styles.emptyDescription}>
+                    {remoteError}
+                  </Text>
+                ) : remoteHasMore ? (
+                  <Text style={styles.emptyDescription}>
+                    Hay mas resultados pendientes de revisar.
+                  </Text>
+                ) : remoteCompleted ? (
+                  <Text style={styles.emptyDescription}>
+                    No se han encontrado pacientes con estos filtros.
+                  </Text>
+                ) : (
+                  <Text style={styles.emptyDescription}>
+                    Buscando pacientes...
+                  </Text>
+                )}
+              </>
+            ) : loading ? (
               <>
                 <ActivityIndicator
                   size="large"
@@ -1194,6 +1557,50 @@ const handleRegenerateLinkingCode = (
               </>
             )}
           </View>
+        }
+        ListFooterComponent={
+          remoteSearchEnabled ? (
+            <View style={styles.emptyCard}>
+
+              {remoteLoading &&
+                filteredClients.length > 0 && (
+                  <ActivityIndicator
+                    color={colors.primary}
+                  />
+              )}
+
+              {remoteError && (
+                <Pressable
+                  style={styles.retryButton}
+                  onPress={() => {
+                    setRemoteRevision(
+                      (previous) => previous + 1
+                    );
+                  }}
+                >
+                  <Text style={styles.retryText}>
+                    Repetir busqueda
+                  </Text>
+                </Pressable>
+              )}
+
+              {!remoteLoading &&
+                !remoteError &&
+                remoteHasMore && (
+                  <Pressable
+                    style={styles.retryButton}
+                    onPress={() => {
+                      void loadMoreRemoteClients();
+                    }}
+                  >
+                    <Text style={styles.retryText}>
+                      Cargar mas pacientes
+                    </Text>
+                  </Pressable>
+              )}
+
+            </View>
+          ) : undefined
         }
         showsVerticalScrollIndicator={false}
       />
@@ -1652,7 +2059,8 @@ const handleRegenerateLinkingCode = (
     setEditPatientVisible(false);
     setEditingClient(null);
   }}
-  onUpdated={() => {
+  onUpdated={(clientId, changes) => {
+    synchronizePatient(clientId, changes);
     void loadClients(true);
   }}
 />

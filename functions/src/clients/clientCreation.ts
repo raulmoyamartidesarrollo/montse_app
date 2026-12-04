@@ -1,3 +1,5 @@
+import { buildClientSearchIndexData } from "./clientSearchData";
+
 import { HttpsError } from "firebase-functions/v2/https";
 
 import {
@@ -194,6 +196,8 @@ export function writePreparedClient(
     surname: input.surname,
     phone: input.phone,
     email: input.email,
+
+    search: buildClientSearchIndexData(input),
 
     status: "active",
     source: "manual",

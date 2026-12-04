@@ -1,3 +1,5 @@
+import type { QuickAppointmentPatientInput } from '../../../types/centerAppointments';
+
 import React, {
   useEffect,
   useMemo,
@@ -31,7 +33,7 @@ import { colors } from '../../../theme/colors';
 import DatePicker from '../schedules/DatePicker';
 
 import {
-  getCenterClients,
+  searchCenterClients,
   type CenterClient,
 } from '../../../services/clients';
 
@@ -170,6 +172,37 @@ export default function CreateAppointmentModal({
   const [clients, setClients] =
     useState<CenterClient[]>([]);
 
+  const [selectedPatient, setSelectedPatient] =
+    useState<CenterClient | null>(null);
+
+  const [quickPatient, setQuickPatient] =
+    useState<QuickAppointmentPatientInput | null>(null);
+
+  const [quickPatientForm, setQuickPatientForm] =
+    useState<QuickAppointmentPatientInput | null>(null);
+
+  const [patientSearchLoading, setPatientSearchLoading] =
+    useState(false);
+
+  const [patientSearchError, setPatientSearchError] =
+    useState<string | null>(null);
+
+  const [patientSearchCursor, setPatientSearchCursor] =
+    useState<string | null>(null);
+
+  const [patientSearchHasMore, setPatientSearchHasMore] =
+    useState(false);
+
+  const [patientSearchCompleted, setPatientSearchCompleted] =
+    useState(false);
+
+  const [patientSearchVersion, setPatientSearchVersion] =
+    useState(0);
+
+  const patientSearchRequestRef = useRef(0);
+
+  const patientSearchBusyRef = useRef(false);
+
   const [services, setServices] =
     useState<CenterService[]>([]);
 
@@ -272,23 +305,12 @@ export default function CreateAppointmentModal({
     setLoading(true);
     setLoadError(null);
 
-    Promise.all([
-      getCenterClients(),
-      getCenterServices(),
-    ])
-      .then(([clientList, serviceList]) => {
+    getCenterServices()
+      .then((serviceList) => {
 
         if (!active) {
           return;
         }
-
-        setClients(
-          clientList.filter(
-            (client) =>
-              client.status === 'active' &&
-              client.deleted === false
-          )
-        );
 
         setServices(
           serviceList.filter(
@@ -328,6 +350,194 @@ export default function CreateAppointmentModal({
     };
 
   }, [loadVersion]);
+
+  // ==================================================
+  // BUSQUEDA REMOTA DE PACIENTES
+  // ==================================================
+
+  useEffect(() => {
+
+    const requestId = ++patientSearchRequestRef.current;
+
+    let active = true;
+
+    patientSearchBusyRef.current = false;
+
+    setClients([]);
+    setPatientSearchCursor(null);
+    setPatientSearchHasMore(false);
+    setPatientSearchError(null);
+    setPatientSearchCompleted(false);
+    setPatientSearchLoading(false);
+
+    const query = search.trim();
+
+    if (
+      selector !== 'patient' ||
+      Array.from(query).length < 2
+    ) {
+      return;
+    }
+
+    setPatientSearchLoading(true);
+
+    const timer = setTimeout(async () => {
+
+      patientSearchBusyRef.current = true;
+
+      try {
+
+        const result = await searchCenterClients({
+          query,
+          pageSize: 20,
+        });
+
+        if (
+          !active ||
+          !mountedRef.current ||
+          patientSearchRequestRef.current !== requestId
+        ) {
+          return;
+        }
+
+        setClients(
+          result.clients.filter(
+            (client) => client.deleted === false
+          )
+        );
+
+        setPatientSearchCursor(
+          result.pagination.nextCursor
+        );
+
+        setPatientSearchHasMore(
+          result.pagination.hasMore
+        );
+
+        setPatientSearchCompleted(true);
+
+      } catch (searchError) {
+
+        if (
+          active &&
+          mountedRef.current &&
+          patientSearchRequestRef.current === requestId
+        ) {
+          setPatientSearchError(
+            getErrorMessage(
+              searchError,
+              'No se ha podido buscar pacientes.'
+            )
+          );
+        }
+
+      } finally {
+
+        if (
+          active &&
+          mountedRef.current &&
+          patientSearchRequestRef.current === requestId
+        ) {
+          patientSearchBusyRef.current = false;
+          setPatientSearchLoading(false);
+        }
+
+      }
+
+    }, 350);
+
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      patientSearchRequestRef.current += 1;
+      patientSearchBusyRef.current = false;
+    };
+
+  }, [selector, search, patientSearchVersion]);
+
+  async function loadMorePatients() {
+
+    if (
+      selector !== 'patient' ||
+      patientSearchBusyRef.current ||
+      patientSearchLoading ||
+      !patientSearchHasMore ||
+      !patientSearchCursor
+    ) {
+      return;
+    }
+
+    const requestId = patientSearchRequestRef.current;
+
+    patientSearchBusyRef.current = true;
+
+    setPatientSearchLoading(true);
+    setPatientSearchError(null);
+
+    try {
+
+      const result = await searchCenterClients({
+        query: search.trim(),
+        pageSize: 20,
+        cursor: patientSearchCursor,
+      });
+
+      if (
+        !mountedRef.current ||
+        patientSearchRequestRef.current !== requestId
+      ) {
+        return;
+      }
+
+      setClients((previous) => {
+
+        const patients = new Map(
+          previous.map((client) => [client.id, client])
+        );
+
+        for (const client of result.clients) {
+          if (client.deleted === false) {
+            patients.set(client.id, client);
+          }
+        }
+
+        return Array.from(patients.values());
+      });
+
+      setPatientSearchCursor(
+        result.pagination.nextCursor
+      );
+
+      setPatientSearchHasMore(
+        result.pagination.hasMore
+      );
+
+    } catch (searchError) {
+
+      if (
+        mountedRef.current &&
+        patientSearchRequestRef.current === requestId
+      ) {
+        setPatientSearchError(
+          getErrorMessage(
+            searchError,
+            'No se han podido cargar más pacientes.'
+          )
+        );
+      }
+
+    } finally {
+
+      if (
+        mountedRef.current &&
+        patientSearchRequestRef.current === requestId
+      ) {
+        patientSearchBusyRef.current = false;
+        setPatientSearchLoading(false);
+      }
+
+    }
+  }
 
   // ==================================================
   // RECUPERAR HUECOS DISPONIBLES
@@ -410,25 +620,22 @@ export default function CreateAppointmentModal({
   // DATOS SELECCIONADOS
   // ==================================================
 
-  const selectedClient = clients.find(
-    (client) => client.id === clientId
-  );
+  const selectedClient =
+    selectedPatient?.id === clientId
+      ? selectedPatient
+      : undefined;
+
+  const selectedPatientName = quickPatient
+    ? `${quickPatient.name} ${quickPatient.surname}`.trim()
+    : selectedClient
+      ? `${selectedClient.name} ${selectedClient.surname}`.trim()
+      : '';
 
   const selectedService = services.find(
     (service) => service.serviceId === serviceId
   );
 
-  const filteredClients = useMemo(() => {
-
-    const query = normalizeSearch(search);
-
-    return clients.filter((client) =>
-      normalizeSearch(
-        `${client.name} ${client.surname}`
-      ).includes(query)
-    );
-
-  }, [clients, search]);
+  const filteredClients = clients;
 
   const filteredServices = useMemo(() => {
 
@@ -451,7 +658,7 @@ export default function CreateAppointmentModal({
     !slotError &&
     !busy &&
     slotsDateISO === dateISO &&
-    Boolean(selectedClient) &&
+    Boolean(selectedClient || quickPatient) &&
     Boolean(selectedService) &&
     Boolean(selectedSlot);
 
@@ -499,6 +706,11 @@ export default function CreateAppointmentModal({
       return;
     }
 
+    if (quickPatientForm) {
+      setQuickPatientForm(null);
+      return;
+    }
+
     if (selector) {
       setSelector(null);
       setSearch('');
@@ -507,6 +719,7 @@ export default function CreateAppointmentModal({
 
     if (
       clientId ||
+      quickPatient ||
       serviceId ||
       notes.trim() ||
       recurring
@@ -552,7 +765,9 @@ export default function CreateAppointmentModal({
     }
 
     const input: PreviewCenterAppointmentInput = {
-      clientId,
+      ...(quickPatient
+        ? { newClient: { ...quickPatient } }
+        : { clientId }),
       serviceId,
       dateISO,
       startTime,
@@ -823,11 +1038,220 @@ export default function CreateAppointmentModal({
       return;
     }
 
+    setQuickPatientForm(null);
     setSearch('');
     setSelector(mode);
   }
 
+  function openQuickPatientForm() {
+
+    if (operationRef.current) return;
+
+    const query = search.trim();
+
+    const isPhone =
+      /^[+0-9\s()-]+$/.test(query) &&
+      /[0-9]/.test(query);
+
+    const parts = isPhone
+      ? []
+      : query.split(/\s+/).filter(Boolean);
+
+    setQuickPatientForm({
+      name: parts[0] ?? '',
+      surname: parts.slice(1).join(' '),
+      phone: isPhone ? query : '',
+      email: '',
+    });
+  }
+
+  function selectQuickPatient() {
+
+    if (
+      !quickPatientForm ||
+      operationRef.current
+    ) {
+      return;
+    }
+
+    const name = quickPatientForm.name.trim();
+    const surname = quickPatientForm.surname.trim();
+    const phone = (quickPatientForm.phone ?? '').trim();
+    const email = (quickPatientForm.email ?? '')
+      .trim()
+      .toLowerCase();
+
+    if (!name || !surname) {
+      Alert.alert(
+        'Campos obligatorios',
+        'Introduce el nombre y los apellidos del paciente.'
+      );
+      return;
+    }
+
+    if (
+      name.length > 100 ||
+      surname.length > 150 ||
+      phone.length > 30 ||
+      email.length > 200
+    ) {
+      Alert.alert(
+        'Datos incorrectos',
+        'Revisa la longitud de los campos.'
+      );
+      return;
+    }
+
+    if (
+      phone &&
+      !/^\+?[0-9\s()-]{7,30}$/.test(phone)
+    ) {
+      Alert.alert(
+        'Teléfono incorrecto',
+        'Introduce un número de teléfono válido.'
+      );
+      return;
+    }
+
+    if (
+      email &&
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
+    ) {
+      Alert.alert(
+        'Correo incorrecto',
+        'Introduce un correo electrónico válido.'
+      );
+      return;
+    }
+
+    setQuickPatient({
+      name,
+      surname,
+      phone,
+      email,
+    });
+
+    setSelectedPatient(null);
+    setClientId('');
+    setQuickPatientForm(null);
+    setSelector(null);
+    setSearch('');
+    setError(null);
+  }
+
+  function renderQuickPatientForm() {
+
+    if (!quickPatientForm) return null;
+
+    const fields = [
+      {
+        key: 'name',
+        label: 'Nombre *',
+        placeholder: 'Nombre del paciente',
+        maxLength: 100,
+        keyboardType: 'default',
+      },
+      {
+        key: 'surname',
+        label: 'Apellidos *',
+        placeholder: 'Apellidos del paciente',
+        maxLength: 150,
+        keyboardType: 'default',
+      },
+      {
+        key: 'phone',
+        label: 'Teléfono (opcional)',
+        placeholder: 'Número de teléfono',
+        maxLength: 30,
+        keyboardType: 'phone-pad',
+      },
+      {
+        key: 'email',
+        label: 'Correo electrónico (opcional)',
+        placeholder: 'Correo electrónico',
+        maxLength: 200,
+        keyboardType: 'email-address',
+      },
+    ] as const;
+
+    return (
+      <View style={styles.section}>
+
+        <Text style={styles.sectionTitle}>
+          Nuevo paciente
+        </Text>
+
+        <View style={styles.infoCard}>
+          <Text style={styles.mutedText}>
+            La ficha del paciente se creará automáticamente
+            cuando confirmes la reserva.
+          </Text>
+        </View>
+
+        {fields.map((field) => (
+
+          <View
+            key={field.key}
+            style={styles.section}
+          >
+
+            <Text style={styles.label}>
+              {field.label}
+            </Text>
+
+            <TextInput
+              style={styles.input}
+              value={quickPatientForm[field.key] ?? ''}
+              placeholder={field.placeholder}
+              placeholderTextColor={colors.textMuted}
+              maxLength={field.maxLength}
+              keyboardType={field.keyboardType}
+              autoCorrect={false}
+              autoCapitalize={
+                field.key === 'name' ||
+                field.key === 'surname'
+                  ? 'words'
+                  : 'none'
+              }
+              accessibilityLabel={field.label}
+              onChangeText={(value) => {
+                setQuickPatientForm((previous) =>
+                  previous
+                    ? {
+                        ...previous,
+                        [field.key]: value,
+                      }
+                    : null
+                );
+              }}
+            />
+
+          </View>
+
+        ))}
+
+        <Pressable
+          accessibilityRole="button"
+          style={styles.primaryButton}
+          onPress={selectQuickPatient}
+        >
+          <Text style={styles.primaryButtonText}>
+            Seleccionar nuevo paciente
+          </Text>
+        </Pressable>
+
+      </View>
+    );
+  }
+
   function renderSelector() {
+
+    if (
+      selector === 'patient' &&
+      quickPatientForm
+    ) {
+      return renderQuickPatientForm();
+    }
 
     return (
       <View style={styles.section}>
@@ -841,10 +1265,28 @@ export default function CreateAppointmentModal({
         <TextInput
           style={styles.input}
           value={search}
-          onChangeText={setSearch}
+          onChangeText={(value) => {
+
+            if (selector === 'patient') {
+
+              patientSearchRequestRef.current += 1;
+
+              setClients([]);
+              setPatientSearchCompleted(false);
+              setPatientSearchCursor(null);
+              setPatientSearchHasMore(false);
+              setPatientSearchError(null);
+              setPatientSearchLoading(
+                Array.from(value.trim()).length >= 2
+              );
+            }
+
+            setSearch(value);
+          }}
+          maxLength={100}
           placeholder={
             selector === 'patient'
-              ? 'Buscar nombre o apellidos...'
+              ? 'Buscar nombre, apellidos o teléfono...'
               : 'Buscar servicio...'
           }
           placeholderTextColor={colors.textMuted}
@@ -854,59 +1296,187 @@ export default function CreateAppointmentModal({
 
         {selector === 'patient' ? (
 
-          filteredClients.length > 0 ? (
+          <>
 
-            filteredClients.map((client) => (
+            {Array.from(search.trim()).length < 2 && (
+              <Text style={styles.mutedText}>
+                Introduce al menos dos caracteres para buscar pacientes.
+              </Text>
+            )}
 
-              <Pressable
-                key={client.id}
-                accessibilityRole="button"
-                onPress={() => {
-                  setClientId(client.id);
-                  setSelector(null);
-                  setSearch('');
-                }}
-                style={styles.option}
-              >
+            {filteredClients.map((client) => {
 
-                <Ionicons
-                  name="person-outline"
-                  size={20}
-                  color={colors.primary}
-                />
+              const selectable =
+                client.status === 'active' &&
+                client.deleted === false;
 
-                <View style={styles.optionContent}>
+              return (
 
-                  <Text style={styles.optionTitle}>
-                    {client.name} {client.surname}
-                  </Text>
+                <Pressable
+                  key={client.id}
+                  accessibilityRole="button"
+                  accessibilityState={{
+                    disabled: !selectable,
+                    selected: client.id === clientId,
+                  }}
+                  disabled={!selectable}
+                  onPress={() => {
 
-                  {client.phone ? (
-                    <Text style={styles.mutedText}>
-                      {client.phone}
-                    </Text>
-                  ) : null}
+                    if (!selectable) return;
 
-                </View>
+                    setQuickPatient(null);
+                    setQuickPatientForm(null);
+                    setSelectedPatient(client);
+                    setClientId(client.id);
+                    setSelector(null);
+                    setSearch('');
+                  }}
+                  style={[
+                    styles.option,
+                    !selectable && styles.disabledButton,
+                  ]}
+                >
 
-                {client.id === clientId && (
                   <Ionicons
-                    name="checkmark-circle"
-                    size={21}
-                    color={colors.secondary}
+                    name="person-outline"
+                    size={20}
+                    color={colors.primary}
                   />
-                )}
 
-              </Pressable>
-            ))
+                  <View style={styles.optionContent}>
 
-          ) : (
+                    <Text style={styles.optionTitle}>
+                      {client.name} {client.surname}
+                    </Text>
 
-            <Text style={styles.mutedText}>
-              No se han encontrado pacientes activos.
-            </Text>
+                    {client.phone ? (
+                      <Text style={styles.mutedText}>
+                        {client.phone}
+                      </Text>
+                    ) : null}
 
-          )
+                    {!selectable && (
+                      <Text style={styles.errorText}>
+                        Paciente inactivo
+                      </Text>
+                    )}
+
+                  </View>
+
+                  {client.id === clientId && (
+                    <Ionicons
+                      name="checkmark-circle"
+                      size={21}
+                      color={colors.secondary}
+                    />
+                  )}
+
+                </Pressable>
+              );
+            })}
+
+            {patientSearchLoading && (
+              <View style={styles.infoCard}>
+                <ActivityIndicator color={colors.primary} />
+                <Text style={styles.mutedText}>
+                  Buscando pacientes...
+                </Text>
+              </View>
+            )}
+
+            {patientSearchError && (
+              <View style={styles.warningCard}>
+
+                <Text style={styles.errorText}>
+                  {patientSearchError}
+                </Text>
+
+                <Pressable
+                  accessibilityRole="button"
+                  style={styles.secondaryButton}
+                  onPress={() =>
+                    setPatientSearchVersion(
+                      (previous) => previous + 1
+                    )
+                  }
+                >
+                  <Text style={styles.secondaryButtonText}>
+                    Repetir búsqueda
+                  </Text>
+                </Pressable>
+
+              </View>
+            )}
+
+            {!patientSearchLoading &&
+              !patientSearchError &&
+              patientSearchCompleted &&
+              filteredClients.length === 0 &&
+              !patientSearchHasMore && (
+
+                <Text style={styles.mutedText}>
+                  No se han encontrado pacientes.
+                </Text>
+
+            )}
+
+            {!patientSearchLoading &&
+              !patientSearchError &&
+              patientSearchHasMore && (
+
+                <Pressable
+                  accessibilityRole="button"
+                  style={styles.secondaryButton}
+                  onPress={() => void loadMorePatients()}
+                >
+                  <Text style={styles.secondaryButtonText}>
+                    Cargar más pacientes
+                  </Text>
+                </Pressable>
+
+            )}
+
+            {!patientSearchLoading &&
+              !patientSearchError &&
+              patientSearchCompleted &&
+              filteredClients.length === 0 &&
+              !patientSearchHasMore && (
+
+                <Pressable
+                  accessibilityRole="button"
+                  style={styles.option}
+                  onPress={openQuickPatientForm}
+                >
+
+                  <Ionicons
+                    name="person-add-outline"
+                    size={22}
+                    color={colors.primary}
+                  />
+
+                  <View style={styles.optionContent}>
+
+                    <Text style={styles.optionTitle}>
+                      Crear nuevo paciente
+                    </Text>
+
+                    <Text style={styles.mutedText}>
+                      Registrar una ficha al confirmar la cita
+                    </Text>
+
+                  </View>
+
+                  <Ionicons
+                    name="chevron-forward"
+                    size={18}
+                    color={colors.textMuted}
+                  />
+
+                </Pressable>
+
+            )}
+
+          </>
 
         ) : (
 
@@ -994,9 +1564,8 @@ export default function CreateAppointmentModal({
           />
 
           <Text style={styles.selectorText}>
-            {selectedClient
-              ? `${selectedClient.name} ${selectedClient.surname}`
-              : 'Seleccionar paciente'}
+            {selectedPatientName ||
+              'Seleccionar paciente'}
           </Text>
 
           <Ionicons
@@ -1006,6 +1575,45 @@ export default function CreateAppointmentModal({
           />
 
         </Pressable>
+
+        {quickPatient && (
+
+          <View style={styles.infoCard}>
+            <Text style={styles.availableText}>
+              Nuevo paciente
+            </Text>
+
+            <Text style={styles.mutedText}>
+              Se registrará automáticamente al confirmar
+              la reserva.
+            </Text>
+
+            <Pressable
+              accessibilityRole="button"
+              disabled={busy}
+              style={styles.option}
+              onPress={() => {
+                if (operationRef.current) return;
+
+                setSearch('');
+                setSelector('patient');
+                setQuickPatientForm({ ...quickPatient });
+              }}
+            >
+              <Ionicons
+                name="create-outline"
+                size={20}
+                color={colors.primary}
+              />
+
+              <Text style={styles.optionTitle}>
+                Editar datos del nuevo paciente
+              </Text>
+            </Pressable>
+
+          </View>
+
+        )}
 
         <Text style={styles.label}>
           Servicio
@@ -1343,9 +1951,14 @@ export default function CreateAppointmentModal({
         <View style={styles.infoCard}>
 
           <Text style={styles.optionTitle}>
-            {selectedClient?.name}{' '}
-            {selectedClient?.surname}
+            {selectedPatientName}
           </Text>
+
+          {preview.input.newClient && (
+            <Text style={styles.availableText}>
+              Se creará una nueva ficha de paciente
+            </Text>
+          )}
 
           <Text style={styles.mutedText}>
             {response.serviceName} · 60 minutos
@@ -1581,7 +2194,7 @@ export default function CreateAppointmentModal({
                 />
 
                 <Text style={styles.mutedText}>
-                  Cargando pacientes y servicios...
+                  Cargando servicios...
                 </Text>
 
               </View>
@@ -1651,6 +2264,12 @@ export default function CreateAppointmentModal({
                 accessibilityRole="button"
                 style={styles.secondaryButton}
                 onPress={() => {
+
+                  if (quickPatientForm) {
+                    setQuickPatientForm(null);
+                    return;
+                  }
+
                   setSelector(null);
                   setSearch('');
                 }}
