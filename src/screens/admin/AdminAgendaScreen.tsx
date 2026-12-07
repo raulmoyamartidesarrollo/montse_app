@@ -21,7 +21,28 @@ import { Ionicons } from '@expo/vector-icons';
 
 import {
   useFocusEffect,
+  useNavigation,
 } from '@react-navigation/native';
+
+import type {
+  BottomTabNavigationProp,
+} from '@react-navigation/bottom-tabs';
+
+import type {
+  AdminTabParamList,
+} from '../../navigation/AdminNavigator';
+
+import type {
+  ClinicalAppointmentNavigation,
+} from '../../navigation/AdminPatientsNavigator';
+
+import {
+  getAdminNavigationGuard,
+} from '../../navigation/AdminNavigationGuard';
+
+import type {
+  AppointmentClinicalAction,
+} from '../../utils/appointmentClinicalAction';
 
 import {
   useSafeAreaInsets,
@@ -188,6 +209,10 @@ export default function AdminAgendaScreen() {
 
   const insets = useSafeAreaInsets();
 
+  const navigation = useNavigation<
+    BottomTabNavigationProp<AdminTabParamList, 'Agenda'>
+  >();
+
   const [viewMode, setViewMode] =
     useState<AgendaViewMode>('day');
 
@@ -221,6 +246,74 @@ export default function AdminAgendaScreen() {
   const closeAppointmentDetail = useCallback(() => {
     setSelectedAppointment(null);
   }, []);
+
+  const handleClinicalAppointmentAction = (
+    action: Exclude<
+      AppointmentClinicalAction,
+      { type: 'unavailable' }
+    >
+  ) => {
+
+    const appointment = selectedAppointment;
+
+    if (
+      !appointment ||
+      appointment.deleted ||
+      appointment.id !== action.appointmentId ||
+      appointment.clientId !== action.clientId ||
+      AppState.currentState !== 'active' ||
+      !navigation.isFocused()
+    ) {
+      return;
+    }
+
+    const appointmentContext: ClinicalAppointmentNavigation =
+      action.type === 'create'
+        ? {
+            type: 'create',
+            appointmentId: action.appointmentId,
+            dateISO: action.dateISO,
+          }
+        : {
+            type: 'view',
+            appointmentId: action.appointmentId,
+            episodeId: action.episodeId,
+            sessionId: action.sessionId,
+          };
+
+    const openClinicalHistory = () => {
+
+      if (
+        AppState.currentState !== 'active' ||
+        !navigation.isFocused()
+      ) {
+        return;
+      }
+
+      setSelectedAppointment(null);
+
+      navigation.navigate('Pacientes', {
+        screen: 'PatientClinicalHistory',
+        initial: false,
+        params: {
+          clientId: appointment.clientId,
+          patientName: appointment.patientName,
+          appointmentContext,
+          initialEpisodeId: undefined,
+          returnTo: 'agenda',
+        },
+      });
+    };
+
+    const guard = getAdminNavigationGuard();
+
+    if (guard?.shouldPreventNavigation()) {
+      guard.confirmNavigation(openClinicalHistory);
+      return;
+    }
+
+    openClinicalHistory();
+  };
 
   const handleAppointmentChanged = useCallback(() => {
 
@@ -883,6 +976,7 @@ export default function AdminAgendaScreen() {
           appointment={selectedAppointment}
           onClose={closeAppointmentDetail}
           onChanged={handleAppointmentChanged}
+          onClinicalAction={handleClinicalAppointmentAction}
 
           onEdit={(appointment) => {
 

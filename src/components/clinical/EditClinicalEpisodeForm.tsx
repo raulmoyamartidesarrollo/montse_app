@@ -134,10 +134,7 @@ export default function EditClinicalEpisodeForm({
 
       onUpdated();
     } catch (error) {
-      console.error(
-        'Error actualizando episodio clínico:',
-        error
-      );
+      console.error('Error actualizando episodio clínico:');
 
       Alert.alert(
         'Error',

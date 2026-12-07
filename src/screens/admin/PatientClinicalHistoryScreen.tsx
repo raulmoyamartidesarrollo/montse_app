@@ -4,6 +4,8 @@ import {
 } from '../../contexts/ClinicalDraftContext';
 
 import {
+  StackActions,
+  TabActions,
   useFocusEffect,
   usePreventRemove,
 } from '@react-navigation/native';
@@ -54,6 +56,7 @@ import PatientClinicalEvolution from '../../components/clinical/PatientClinicalE
 import type { ClinicalEpisode } from '../../services/clinicalEpisodes';
 import CreateClinicalEpisodeForm from '../../components/clinical/CreateClinicalEpisodeForm';
 import ClinicalEpisodeDetail from '../../components/clinical/ClinicalEpisodeDetail';
+import AppointmentClinicalSessionDetail from '../../components/clinical/AppointmentClinicalSessionDetail';
 import EditClinicalEpisodeForm from '../../components/clinical/EditClinicalEpisodeForm';
 import CloseClinicalEpisodeForm from '../../components/clinical/CloseClinicalEpisodeForm';
 import {
@@ -181,9 +184,20 @@ export default function PatientClinicalHistoryScreen(
     setClinicalResetKey((current) => current + 1);
   }, []);
 
+  const appointmentContext =
+    props.route.params.appointmentContext;
+
+  const appointmentContextKey = appointmentContext
+    ? JSON.stringify(appointmentContext)
+    : 'clinical-history';
+
   return (
     <ClinicalDraftProvider
-      key={`${props.route.params.clientId}-${clinicalResetKey}`}
+      key={JSON.stringify([
+        props.route.params.clientId,
+        appointmentContextKey,
+        clinicalResetKey,
+      ])}
     >
       <PatientClinicalHistoryContent
         {...props}
@@ -204,7 +218,24 @@ function PatientClinicalHistoryContent({
 }: ClinicalContentProps) {
   const insets = useSafeAreaInsets();
 
-const { clientId, patientName } = route.params;
+const {
+  clientId,
+  patientName,
+  appointmentContext,
+} = route.params;
+
+const linkedClinicalSession =
+  appointmentContext?.type === 'view'
+    ? appointmentContext
+    : undefined;
+
+const linkedAppointment =
+  appointmentContext?.type === 'create'
+    ? {
+        id: appointmentContext.appointmentId,
+        dateISO: appointmentContext.dateISO,
+      }
+    : undefined;
 
 const [activeTab, setActiveTab] =
   useState<ClinicalTab>('episodes');
@@ -212,7 +243,9 @@ const [activeTab, setActiveTab] =
 
 const [episodesRefreshKey, setEpisodesRefreshKey] = useState(0);
 const [selectedEpisodeId, setSelectedEpisodeId] =
-  useState<string | null>(null);
+  useState<string | null>(
+    () => route.params.initialEpisodeId ?? null
+  );
   const [editingEpisode, setEditingEpisode] =
   useState<ClinicalEpisode | null>(null);
 const [closingEpisode, setClosingEpisode] =
@@ -314,10 +347,7 @@ const loadClinicalProfile = useCallback(async () => {
     setClinicalProfile(profile);
     setClinicalForm(profileToForm(profile));
   } catch (error) {
-    console.error(
-      'Error cargando antecedentes clínicos:',
-      error
-    );
+    console.error('Error cargando antecedentes clínicos.');
 
     setClinicalError(
       'No se han podido cargar los antecedentes clínicos.'
@@ -449,10 +479,7 @@ const saveClinicalProfile = async () => {
         : 'La ficha clínica se ha actualizado correctamente.'
     );
   } catch (error) {
-    console.error(
-      'Error guardando antecedentes clínicos:',
-      error
-    );
+    console.error('Error guardando antecedentes clínicos.');
 
     Alert.alert(
       'Error',
@@ -463,8 +490,46 @@ const saveClinicalProfile = async () => {
     setSavingClinical(false);
   }
 };
+const handleClinicalBack = () => {
+
+  confirmNavigation(() => {
+
+    if (!navigation.isFocused()) {
+      return;
+    }
+
+    if (route.params.returnTo === 'agenda') {
+
+      const parent = navigation.getParent();
+
+      if (parent) {
+
+        navigation.dispatch({
+          ...StackActions.popToTop(),
+          target: navigation.getState().key,
+        });
+
+        parent.dispatch({
+          ...TabActions.jumpTo('Agenda'),
+          target: parent.getState().key,
+        });
+
+        return;
+      }
+    }
+
+    navigation.goBack();
+  });
+};
+
 const handleClinicalTabChange = (nextTab: ClinicalTab) => {
   if (nextTab === activeTab) return;
+
+  // El registro vinculado debe finalizarse o abandonarse
+  // expresamente antes de consultar otras secciones.
+  if (linkedAppointment) {
+    return;
+  }
 
   confirmNavigation(() => {
     if (activeTab === 'history') {
@@ -493,12 +558,45 @@ const handleCancelCreateEpisode = () => {
   setCreatingEpisode(false);
 };
 
-const handleEpisodeCreated = () => {
+const handleEpisodeCreated = (episodeId: string) => {
   setCreatingEpisode(false);
   setEpisodesRefreshKey((current) => current + 1);
+
+  // La creación habitual vuelve al listado de episodios.
+  if (!linkedAppointment) {
+    return;
+  }
+
+  // Si venimos desde una cita, continuamos directamente
+  // con el registro de la sesión clínica vinculada.
+  setEditingEpisode(null);
+  setClosingEpisode(null);
+  setSelectedEpisodeId(episodeId);
+
+  setEpisodeDetailRefreshKey(
+    (current) => current + 1
+  );
+
+  setActiveTab('episodes');
 };
 
 const handleSelectEpisode = (episode: ClinicalEpisode) => {
+  if (episode.clientId !== clientId) {
+    return;
+  }
+
+  if (
+    linkedAppointment &&
+    episode.status !== 'open'
+  ) {
+    Alert.alert(
+      'Episodio cerrado',
+      'Selecciona un episodio abierto o crea uno nuevo para registrar la sesión vinculada a esta cita.'
+    );
+
+    return;
+  }
+
   setSelectedEpisodeId(episode.episodeId);
 };
 
@@ -516,7 +614,59 @@ const handleOpenTreatments = (episode: ClinicalEpisode) => {
   setActiveTab('episodes');
 };
 
+const handleLinkedSessionSaved = () => {
+
+  if (appointmentContext?.type !== 'create') {
+    return;
+  }
+
+  navigation.setParams({
+    appointmentContext: undefined,
+    initialEpisodeId: selectedEpisodeId ?? undefined,
+  });
+
+  setActiveTab('episodes');
+
+  setEpisodesRefreshKey(
+    (current) => current + 1
+  );
+
+  setEpisodeDetailRefreshKey(
+    (current) => current + 1
+  );
+
+};
+
+const handleOpenLinkedClinicalEpisode = (
+  episodeId: string
+) => {
+  if (
+    !linkedClinicalSession ||
+    linkedClinicalSession.episodeId !== episodeId ||
+    !navigation.isFocused()
+  ) {
+    return;
+  }
+
+  confirmNavigation(() => {
+    if (!navigation.isFocused()) {
+      return;
+    }
+
+    navigation.setParams({
+      appointmentContext: undefined,
+      initialEpisodeId: episodeId,
+    });
+  });
+};
+
 const handleBackToEpisodes = () => {
+  if (route.params.initialEpisodeId !== undefined) {
+    navigation.setParams({
+      initialEpisodeId: undefined,
+    });
+  }
+
   setSelectedEpisodeId(null);
   setEpisodesRefreshKey((current) => current + 1);
 };
@@ -616,10 +766,7 @@ const handleReopenEpisode = (episode: ClinicalEpisode) => {
                 'El episodio clínico vuelve a estar abierto.'
               );
             } catch (error) {
-              console.error(
-                'Error reabriendo episodio clínico:',
-                error
-              );
+              console.error('Error reabriendo episodio clínico.');
 
               Alert.alert(
                 'Error',
@@ -635,6 +782,39 @@ const handleReopenEpisode = (episode: ClinicalEpisode) => {
     ]
   );
 };
+  if (linkedClinicalSession) {
+    return (
+      <View style={styles.container}>
+        <ScrollView
+          contentContainerStyle={[
+            styles.content,
+            {
+              paddingTop: Math.max(insets.top, 16),
+              paddingBottom:
+                Math.max(insets.bottom, 24) + 90,
+            },
+          ]}
+          showsVerticalScrollIndicator={false}
+        >
+          <AppointmentClinicalSessionDetail
+            key={JSON.stringify([
+              clientId,
+              linkedClinicalSession.appointmentId,
+              linkedClinicalSession.episodeId,
+              linkedClinicalSession.sessionId,
+            ])}
+            clientId={clientId}
+            appointmentId={linkedClinicalSession.appointmentId}
+            episodeId={linkedClinicalSession.episodeId}
+            sessionId={linkedClinicalSession.sessionId}
+            onBack={handleClinicalBack}
+            onOpenEpisode={handleOpenLinkedClinicalEpisode}
+          />
+        </ScrollView>
+      </View>
+    );
+  }
+
   return (
     <View style={styles.container}>
       <View
@@ -644,7 +824,7 @@ const handleReopenEpisode = (episode: ClinicalEpisode) => {
         ]}
       >
         <Pressable
-          onPress={() => navigation.goBack()}
+          onPress={handleClinicalBack}
           style={styles.backButton}
         >
           <Ionicons
@@ -710,10 +890,16 @@ const handleReopenEpisode = (episode: ClinicalEpisode) => {
                 key={tab.id}
                 onPress={() => handleClinicalTabChange(tab.id)}
                 accessibilityRole="tab"
-                accessibilityState={{ selected }}
+                disabled={Boolean(linkedAppointment) && !selected}
+                accessibilityState={{
+                  selected,
+                  disabled: Boolean(linkedAppointment) && !selected,
+                }}
                 style={[
                   styles.tab,
                   selected && styles.activeTab,
+                  Boolean(linkedAppointment) &&
+                    !selected && { opacity: 0.45 },
                 ]}
               >
                 <Ionicons
@@ -739,6 +925,41 @@ const handleReopenEpisode = (episode: ClinicalEpisode) => {
           })}
         </ScrollView>
         </View>
+{activeTab === 'episodes' && linkedAppointment && (
+  <View style={styles.linkedAppointmentNotice}>
+    <Ionicons
+      name="link-outline"
+      size={24}
+      color={colors.primaryPressed}
+    />
+
+    <View style={styles.linkedAppointmentNoticeContent}>
+      <Text style={styles.linkedAppointmentNoticeTitle}>
+        Registrar sesión vinculada
+      </Text>
+
+      <Text style={styles.linkedAppointmentNoticeText}>
+        Fecha de la cita: {
+          linkedAppointment.dateISO
+            .split('-')
+            .reverse()
+            .join('/')
+        }
+      </Text>
+
+      <Text style={styles.linkedAppointmentNoticeText}>
+        Selecciona un episodio abierto o crea uno nuevo
+        para registrar el tratamiento de esta cita.
+      </Text>
+
+      <Text style={styles.linkedAppointmentNoticeText}>
+        Finaliza el registro o utiliza el botón de volver
+        para salir de esta consulta.
+      </Text>
+    </View>
+  </View>
+)}
+
 {activeTab === 'episodes' && (
   closingEpisode ? (
     <CloseClinicalEpisodeForm
@@ -759,6 +980,8 @@ const handleReopenEpisode = (episode: ClinicalEpisode) => {
       key={`${clientId}-${selectedEpisodeId}-${episodeDetailRefreshKey}`}
       clientId={clientId}
       episodeId={selectedEpisodeId}
+      linkedAppointment={linkedAppointment}
+      onLinkedSessionSaved={handleLinkedSessionSaved}
       onBack={handleBackToEpisodes}
       onEdit={handleEditEpisode}
       onClose={handleCloseEpisode}
@@ -962,6 +1185,36 @@ const handleReopenEpisode = (episode: ClinicalEpisode) => {
 }
 
 const styles = StyleSheet.create({
+
+  linkedAppointmentNotice: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 12,
+    padding: 16,
+    marginBottom: 16,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+    backgroundColor: '#EFF6FF',
+  },
+
+  linkedAppointmentNoticeContent: {
+    flex: 1,
+    gap: 6,
+  },
+
+  linkedAppointmentNoticeTitle: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: colors.primaryPressed,
+  },
+
+  linkedAppointmentNoticeText: {
+    fontSize: 13,
+    lineHeight: 19,
+    color: colors.textSecondary,
+  },
+
   container: {
     flex: 1,
     backgroundColor: colors.background,

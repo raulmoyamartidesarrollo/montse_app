@@ -55,6 +55,11 @@ import {
   AGENDA_STATUS_COLORS,
 } from './AgendaAppointmentCard';
 
+import {
+  resolveAppointmentClinicalAction,
+  type AppointmentClinicalAction,
+} from '../../../utils/appointmentClinicalAction';
+
 // ==================================================
 // TIPOS
 // ==================================================
@@ -64,6 +69,12 @@ type Props = {
   onClose: () => void;
   onEdit: (appointment: FullCenterAppointment) => void;
   onChanged: () => void;
+  onClinicalAction?: (
+    action: Exclude<
+      AppointmentClinicalAction,
+      { type: 'unavailable' }
+    >
+  ) => void;
 };
 
 type ActionIcon = keyof typeof Ionicons.glyphMap;
@@ -117,6 +128,7 @@ export default function AppointmentDetailModal({
   onClose,
   onEdit,
   onChanged,
+  onClinicalAction,
 }: Props) {
 
   const insets = useSafeAreaInsets();
@@ -210,6 +222,9 @@ export default function AppointmentDetailModal({
       appointment.dateISO === todayISO &&
       appointment.endTime <= currentTime
     );
+
+  const clinicalAction =
+    resolveAppointmentClinicalAction(appointment);
 
   const hasClinicalLinks =
     appointment.clinicalEpisodeId !== null ||
@@ -1246,6 +1261,39 @@ export default function AppointmentDetailModal({
                 </Text>
 
                 <View style={styles.actionList}>
+
+              {onClinicalAction &&
+                clinicalAction.type !== 'unavailable' && (
+
+                <ActionButton
+                  icon={
+                    clinicalAction.type === 'create'
+                      ? 'medkit-outline'
+                      : 'document-text-outline'
+                  }
+                  label={
+                    clinicalAction.type === 'create'
+                      ? 'Registrar sesión clínica'
+                      : 'Ver sesión clínica'
+                  }
+                  disabled={busy}
+                  onPress={() => {
+
+                    if (
+                      operationRef.current ||
+                      !foregroundRef.current ||
+                      packageDecision ||
+                      refundDecision
+                    ) {
+                      return;
+                    }
+
+                    onClinicalAction(clinicalAction);
+
+                  }}
+                />
+
+              )}
 
               {canEdit && (
 

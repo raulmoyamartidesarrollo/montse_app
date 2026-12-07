@@ -121,13 +121,22 @@ export async function createPatientClinicalEpisode(
 
   const response = await callable(input);
 
-  if (!response.data.success) {
+  const result = response.data;
+
+  if (
+    !result ||
+    result.success !== true ||
+    result.clientId !== input.clientId.trim() ||
+    typeof result.episodeId !== 'string' ||
+    !/^[a-zA-Z0-9_-]{1,128}$/.test(result.episodeId) ||
+    /^__.*__$/.test(result.episodeId)
+  ) {
     throw new Error(
-      'No se ha podido crear el episodio clínico.'
+      'La respuesta de creación del episodio clínico no es válida.'
     );
   }
 
-  return response.data;
+  return result;
 }
 
 /**

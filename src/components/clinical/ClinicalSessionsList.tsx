@@ -66,10 +66,7 @@ export default function ClinicalSessionsList({
 
       setSessions(result);
     } catch (err) {
-      console.error(
-        'Error al obtener sesiones clínicas:',
-        err
-      );
+      console.error('Error al obtener sesiones clínicas:');
 
       setError(
         'No se han podido cargar las sesiones clínicas.'
@@ -112,7 +109,7 @@ export default function ClinicalSessionsList({
 
               await loadSessions();
             } catch (error) {
-              console.error('Error eliminando sesión:', error);
+              console.error('Error eliminando sesión:');
               Alert.alert(
                 'Error',
                 'No se ha podido eliminar la sesión clínica.'

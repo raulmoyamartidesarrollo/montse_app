@@ -261,29 +261,58 @@ function createFirestoreMock(options = {}) {
     };
   }
 
-  function createQuery(name) {
+  function createDocumentReference(path) {
+
+    return {
+      kind: 'document',
+      id: path.split('/').pop(),
+      path,
+
+      collection(name) {
+        return createQuery(
+          name,
+          `${path}/${name}`
+        );
+      },
+
+      async get() {
+        return createSnapshot(
+          path,
+          documents.get(path)
+        );
+      },
+    };
+  }
+
+  function createQuery(
+    name,
+    collectionPath = `${CENTER_PATH}/${name}`
+  ) {
 
     return {
 
       kind: 'query',
       name,
+      collectionPath,
       filters: [],
       orders: [],
       projection: null,
       limitCount: null,
       startAfterValues: null,
+      startAfterDocument: null,
+
+      async get() {
+        return applyQuery(this);
+      },
 
       doc(id) {
 
         const documentId =
           id ?? `generated-${++nextId}`;
 
-        return {
-          kind: 'document',
-          id: documentId,
-          path:
-            `${CENTER_PATH}/${name}/${documentId}`,
-        };
+        return createDocumentReference(
+          `${collectionPath}/${documentId}`
+        );
       },
 
       where(field, operator, value) {
@@ -327,12 +356,41 @@ function createFirestoreMock(options = {}) {
           'El cursor requiere una ordenación'
         );
 
+        if (
+          values.length === 1 &&
+          values[0] !== null &&
+          typeof values[0] === 'object' &&
+          typeof values[0].data === 'function' &&
+          typeof values[0].id === 'string'
+        ) {
+
+          const snapshot = values[0];
+
+          assert.equal(snapshot.exists, true);
+
+          assert.equal(
+            snapshot.ref.path,
+            `${this.collectionPath}/${snapshot.id}`,
+            'El cursor pertenece a otra coleccion'
+          );
+
+          this.startAfterDocument = {
+            id: snapshot.id,
+            data: snapshot.data(),
+          };
+
+          this.startAfterValues = null;
+
+          return this;
+        }
+
         assert.equal(
           values.length,
           this.orders.length,
           'El cursor debe coincidir con los campos de ordenación'
         );
 
+        this.startAfterDocument = null;
         this.startAfterValues = values;
 
         return this;
@@ -385,7 +443,18 @@ function createFirestoreMock(options = {}) {
 
   function applyQuery(query) {
 
-    let entries = list(query.name);
+    const prefix = `${query.collectionPath}/`;
+
+    let entries = [...documents.entries()]
+      .filter(([path]) =>
+        path.startsWith(prefix) &&
+        !path.slice(prefix.length).includes('/')
+      )
+      .map(([path, data]) => ({
+        path,
+        id: path.slice(prefix.length),
+        data,
+      }));
 
     entries = entries.filter((document) =>
       query.filters.every(
@@ -423,9 +492,23 @@ function createFirestoreMock(options = {}) {
       )
     );
 
+    const effectiveOrders = [...query.orders];
+
+    if (
+      effectiveOrders.length > 0 &&
+      !effectiveOrders.some(
+        ([field]) => field === '__name__'
+      )
+    ) {
+      effectiveOrders.push([
+        '__name__',
+        effectiveOrders.at(-1)[1] ?? 'asc',
+      ]);
+    }
+
     entries.sort((first, second) => {
 
-      for (const [field, direction] of query.orders) {
+      for (const [field, direction] of effectiveOrders) {
 
         const a = getField(first, field);
         const b = getField(second, field);
@@ -443,6 +526,38 @@ function createFirestoreMock(options = {}) {
 
       return 0;
     });
+
+    if (query.startAfterDocument !== null) {
+
+      entries = entries.filter((document) => {
+
+        for (const [field, direction] of effectiveOrders) {
+
+          const actual = getField(document, field);
+
+          const expected = getField(
+            query.startAfterDocument,
+            field
+          );
+
+          const comparison = compareQueryValues(
+            actual,
+            expected
+          );
+
+          const orderedComparison =
+            direction === 'desc'
+              ? -comparison
+              : comparison;
+
+          if (orderedComparison !== 0) {
+            return orderedComparison > 0;
+          }
+        }
+
+        return false;
+      });
+    }
 
     if (query.startAfterValues !== null) {
 
@@ -831,12 +946,31 @@ function createFirestoreMock(options = {}) {
     );
   }
 
+  const firestore = {
+
+    collection(name) {
+      return createQuery(name, name);
+    },
+
+    async runTransaction(operation) {
+
+      const transaction = createTransaction();
+
+      const result = await operation(transaction);
+
+      transaction.commit();
+
+      return result;
+    },
+  };
+
   return {
     uid,
     put,
     get,
     remove,
     list,
+    firestore,
     run,
     runOperation,
     previewSeries,

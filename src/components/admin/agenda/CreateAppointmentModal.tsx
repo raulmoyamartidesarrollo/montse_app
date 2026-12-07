@@ -79,6 +79,8 @@ type Props = {
   initialDateISO: string;
   initialStartTime: string;
 
+  initialPatient?: CenterClient;
+
   onClose: () => void;
 
   onCreated: (
@@ -150,6 +152,7 @@ function getErrorMessage(
 export default function CreateAppointmentModal({
   initialDateISO,
   initialStartTime,
+  initialPatient,
   onClose,
   onCreated,
 }: Props) {
@@ -174,8 +177,12 @@ export default function CreateAppointmentModal({
   const [clients, setClients] =
     useState<CenterClient[]>([]);
 
+  const patientLocked = initialPatient !== undefined;
+
   const [selectedPatient, setSelectedPatient] =
-    useState<CenterClient | null>(null);
+    useState<CenterClient | null>(
+      initialPatient ?? null
+    );
 
   const [quickPatient, setQuickPatient] =
     useState<QuickAppointmentPatientInput | null>(null);
@@ -209,7 +216,7 @@ export default function CreateAppointmentModal({
     useState<CenterService[]>([]);
 
   const [clientId, setClientId] =
-    useState('');
+    useState(initialPatient?.id ?? '');
 
   const [serviceId, setServiceId] =
     useState('');
@@ -661,6 +668,15 @@ export default function CreateAppointmentModal({
     !busy &&
     slotsDateISO === dateISO &&
     Boolean(selectedClient || quickPatient) &&
+    (
+      !patientLocked ||
+      (
+        selectedClient?.id === initialPatient?.id &&
+        selectedClient?.status === 'active' &&
+        selectedClient?.deleted === false &&
+        quickPatient === null
+      )
+    ) &&
     Boolean(selectedService) &&
     Boolean(selectedSlot);
 
@@ -1558,8 +1574,15 @@ export default function CreateAppointmentModal({
         <Pressable
           style={styles.selector}
           accessibilityRole="button"
-          disabled={busy}
-          onPress={() => openSelector('patient')}
+          disabled={busy || patientLocked}
+          accessibilityState={{
+            disabled: busy || patientLocked,
+          }}
+          onPress={() => {
+            if (!patientLocked) {
+              openSelector('patient');
+            }
+          }}
         >
 
           <Ionicons
@@ -1574,7 +1597,11 @@ export default function CreateAppointmentModal({
           </Text>
 
           <Ionicons
-            name="chevron-down"
+            name={
+              patientLocked
+                ? 'lock-closed-outline'
+                : 'chevron-down'
+            }
             size={17}
             color={colors.textMuted}
           />

@@ -7,13 +7,35 @@ import {
 import AdminPatientsScreen from '../screens/admin/AdminPatientsScreen';
 import PatientClinicalHistoryScreen from '../screens/admin/PatientClinicalHistoryScreen';
 
+// ==================================================
+// ACCESO AL HISTORIAL CLINICO
+// ==================================================
+
+export type ClinicalAppointmentNavigation =
+  | {
+      type: 'create';
+      appointmentId: string;
+      dateISO: string;
+    }
+  | {
+      type: 'view';
+      appointmentId: string;
+      episodeId: string;
+      sessionId: string;
+    };
+
+export type PatientClinicalHistoryParams = {
+  clientId: string;
+  patientName: string;
+  appointmentContext?: ClinicalAppointmentNavigation;
+  initialEpisodeId?: string;
+  returnTo?: 'agenda';
+};
+
 export type AdminPatientsStackParamList = {
   PatientsList: undefined;
 
-  PatientClinicalHistory: {
-    clientId: string;
-    patientName: string;
-  };
+  PatientClinicalHistory: PatientClinicalHistoryParams;
 };
 
 const Stack =

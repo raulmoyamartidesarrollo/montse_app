@@ -5455,6 +5455,8 @@ export const createPatientClinicalSession = onCall(
     const allowedKeys = [
       "clientId",
       "episodeId",
+      "appointmentId",
+      "requestId",
       "sessionDate",
       "painLevel",
       "symptoms",
@@ -5494,6 +5496,44 @@ export const createPatientClinicalSession = onCall(
 
     const clientId = validateId(input.clientId);
     const episodeId = validateId(input.episodeId);
+
+    const appointmentId: string | null =
+      input.appointmentId === undefined
+        ? null
+        : input.appointmentId;
+
+    if (
+      appointmentId !== null &&
+      (
+        typeof appointmentId !== "string" ||
+        !/^[a-zA-Z0-9_-]{1,128}$/.test(appointmentId) ||
+        /^__.*__$/.test(appointmentId)
+      )
+    ) {
+      throw new HttpsError(
+        "invalid-argument",
+        "El identificador de la cita no es válido."
+      );
+    }
+
+    const requestId: string | null =
+      input.requestId === undefined
+        ? null
+        : input.requestId;
+
+    if (
+      input.requestId !== undefined &&
+      (
+        typeof requestId !== "string" ||
+        !/^[a-zA-Z0-9_-]{1,128}$/.test(requestId) ||
+        /^__.*__$/.test(requestId)
+      )
+    ) {
+      throw new HttpsError(
+        "invalid-argument",
+        "El identificador de la operación no es válido."
+      );
+    }
 
     const readString = (
       key: string,
@@ -5583,6 +5623,43 @@ export const createPatientClinicalSession = onCall(
       .collection("clinicalEpisodes")
       .doc(episodeId);
 
+    const appointmentRef =
+      appointmentId !== null
+        ? centerRef.collection("appointments").doc(appointmentId)
+        : null;
+
+    // Identificador estable para los reintentos.
+    const operationId =
+      requestId !== null
+        ? createHash("sha256")
+            .update(
+              JSON.stringify([uid, requestId])
+            )
+            .digest("hex")
+        : null;
+
+    // Huella de los datos originales normalizados.
+    const fingerprint =
+      operationId !== null
+        ? createHash("sha256")
+            .update(
+              JSON.stringify({
+                clientId,
+                episodeId,
+                appointmentId,
+                ...sessionData,
+              })
+            )
+            .digest("hex")
+        : null;
+
+    const operationRef =
+      operationId !== null
+        ? centerRef
+            .collection("clinicalSessionOperations")
+            .doc(operationId)
+        : null;
+
     const sessionRef = episodeRef
       .collection("sessions")
       .doc();
@@ -5595,7 +5672,8 @@ export const createPatientClinicalSession = onCall(
       .collection("events")
       .doc();
 
-    await db.runTransaction(async (transaction) => {
+    const result = await db.runTransaction(
+      async (transaction) => {
       // Todas las lecturas antes de las escrituras.
       const userSnapshot = await transaction.get(userRef);
       const centerSnapshot = await transaction.get(centerRef);
@@ -5656,6 +5734,112 @@ export const createPatientClinicalSession = onCall(
         );
       }
 
+      // Recuperar una operación ya confirmada.
+      // Se comprueban primero los permisos actuales.
+      if (operationRef !== null) {
+
+        const operationSnapshot =
+          await transaction.get(operationRef);
+
+        if (operationSnapshot.exists) {
+
+          const operation = operationSnapshot.data();
+
+          if (
+            !operation ||
+            operation.type !== "clinical_session_create" ||
+            operation.createdBy !== uid ||
+            operation.requestId !== requestId ||
+            operation.clientId !== clientId ||
+            operation.episodeId !== episodeId ||
+            operation.appointmentId !== appointmentId ||
+            operation.fingerprint !== fingerprint
+          ) {
+            throw new HttpsError(
+              "failed-precondition",
+              "El identificador ya pertenece a otra operación."
+            );
+          }
+
+          const originalSessionId =
+            operation.sessionId;
+
+          if (
+            typeof originalSessionId !== "string" ||
+            !/^[a-zA-Z0-9_-]{1,128}$/.test(originalSessionId) ||
+            /^__.*__$/.test(originalSessionId)
+          ) {
+            throw new HttpsError(
+              "failed-precondition",
+              "La operación clínica no es válida."
+            );
+          }
+
+          const originalSessionRef = episodeRef
+            .collection("sessions")
+            .doc(originalSessionId);
+
+          const originalSessionSnapshot =
+            await transaction.get(originalSessionRef);
+
+          const originalSession =
+            originalSessionSnapshot.data();
+
+          if (
+            !originalSessionSnapshot.exists ||
+            !originalSession ||
+            originalSession.deleted === true ||
+            originalSession.createdBy !== uid ||
+            originalSession.appointmentId !== appointmentId
+          ) {
+            throw new HttpsError(
+              "failed-precondition",
+              "La sesión original ya no está disponible."
+            );
+          }
+
+          if (appointmentRef !== null) {
+
+            const originalAppointmentSnapshot =
+              await transaction.get(appointmentRef);
+
+            const originalAppointment =
+              originalAppointmentSnapshot.data();
+
+            if (
+              !originalAppointmentSnapshot.exists ||
+              !originalAppointment ||
+              originalAppointment.deleted !== false ||
+              originalAppointment.clientId !== clientId ||
+              originalAppointment.clinicalEpisodeId !== episodeId ||
+              originalAppointment.clinicalSessionId !== originalSessionId ||
+              originalAppointment.dateISO !== originalSession.sessionDate ||
+              (
+                originalAppointment.status !== "in_progress" &&
+                originalAppointment.status !== "completed"
+              ) ||
+              (
+                clientData?.deleted !== undefined &&
+                clientData.deleted !== false
+              )
+            ) {
+              throw new HttpsError(
+                "failed-precondition",
+                "La vinculación clínica original no es válida."
+              );
+            }
+          }
+
+          return {
+            success: true,
+            clientId,
+            episodeId,
+            sessionId: originalSessionId,
+            alreadyCreated: true,
+          };
+        }
+      }
+
       if (episodeSnapshot.data()?.status !== "open") {
         throw new HttpsError(
           "failed-precondition",
@@ -5663,10 +5847,78 @@ export const createPatientClinicalSession = onCall(
         );
       }
 
+      // Validar la cita antes de realizar escrituras.
+      if (appointmentRef !== null) {
+
+        const appointmentSnapshot =
+          await transaction.get(appointmentRef);
+
+        const appointment = appointmentSnapshot.data();
+
+        if (!appointmentSnapshot.exists || !appointment) {
+          throw new HttpsError(
+            "not-found",
+            "La cita no existe."
+          );
+        }
+
+        if (appointment.clientId !== clientId) {
+          throw new HttpsError(
+            "permission-denied",
+            "La cita no pertenece al paciente."
+          );
+        }
+
+        if (appointment.deleted !== false) {
+          throw new HttpsError(
+            "failed-precondition",
+            "La cita no está disponible."
+          );
+        }
+
+        if (
+          appointment.status !== "in_progress" &&
+          appointment.status !== "completed"
+        ) {
+          throw new HttpsError(
+            "failed-precondition",
+            "La cita debe estar en curso o finalizada."
+          );
+        }
+
+        if (
+          appointment.clinicalEpisodeId !== null ||
+          appointment.clinicalSessionId !== null
+        ) {
+          throw new HttpsError(
+            "failed-precondition",
+            "La cita ya tiene una vinculación clínica."
+          );
+        }
+
+        if (appointment.dateISO !== sessionDate) {
+          throw new HttpsError(
+            "failed-precondition",
+            "La fecha de la sesión debe coincidir con la cita."
+          );
+        }
+
+        if (
+          clientData?.deleted !== undefined &&
+          clientData.deleted !== false
+        ) {
+          throw new HttpsError(
+            "failed-precondition",
+            "El paciente no está disponible."
+          );
+        }
+      }
+
       // El profesional se determina en el servidor.
       // Nunca se acepta un professionalId enviado por el cliente.
       transaction.create(sessionRef, {
         ...sessionData,
+        appointmentId,
         professionalId: uid,
         createdBy: uid,
         updatedBy: uid,
@@ -5674,9 +5926,20 @@ export const createPatientClinicalSession = onCall(
         updatedAt: FieldValue.serverTimestamp(),
       });
 
+      if (appointmentRef !== null) {
+
+        transaction.update(appointmentRef, {
+          clinicalEpisodeId: episodeId,
+          clinicalSessionId: sessionRef.id,
+          updatedBy: uid,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+      }
+
       // Auditoría propia de la sesión.
       transaction.create(auditRef, {
         type: "created",
+        ...(appointmentId !== null ? { appointmentId } : {}),
         performedBy: uid,
         createdAt: FieldValue.serverTimestamp(),
       });
@@ -5684,19 +5947,38 @@ export const createPatientClinicalSession = onCall(
       // Auditoría general del episodio clínico.
       transaction.create(episodeAuditRef, {
         type: "session_created",
+        ...(appointmentId !== null ? { appointmentId } : {}),
         sessionId: sessionRef.id,
         sessionDate,
         performedBy: uid,
         createdAt: FieldValue.serverTimestamp(),
       });
+      // Registrar la operación en la misma transacción.
+      if (operationRef !== null) {
+
+        transaction.create(operationRef, {
+          type: "clinical_session_create",
+          requestId,
+          fingerprint,
+          clientId,
+          episodeId,
+          appointmentId,
+          sessionId: sessionRef.id,
+          createdBy: uid,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+      }
+
+      return {
+        success: true,
+        clientId,
+        episodeId,
+        sessionId: sessionRef.id,
+        alreadyCreated: false,
+      };
     });
 
-    return {
-      success: true,
-      clientId,
-      episodeId,
-      sessionId: sessionRef.id,
-    };
+    return result;
   }
 );
 /**
@@ -5709,6 +5991,382 @@ export const createPatientClinicalSession = onCall(
  *
  * Los pacientes no pueden consultar estas sesiones.
  */
+
+/**
+ * Consulta directamente la sesión clínica vinculada
+ * a una cita del paciente.
+ *
+ * Comprueba la vinculación bidireccional dentro
+ * de una transacción de solo lectura.
+ *
+ * Permite consultar episodios abiertos y cerrados.
+ * No depende del límite del listado de sesiones.
+ */
+export const getPatientAppointmentClinicalSession = onCall(
+  {
+    region: "europe-west1",
+    enforceAppCheck: false,
+  },
+  async (request) => {
+    if (!request.auth) {
+      throw new HttpsError(
+        "unauthenticated",
+        "Debes iniciar sesión."
+      );
+    }
+
+    const uid = request.auth.uid;
+    const input = request.data;
+
+    const allowedKeys = [
+      "clientId",
+      "appointmentId",
+      "episodeId",
+      "sessionId",
+    ];
+
+    if (
+      !input ||
+      typeof input !== "object" ||
+      Array.isArray(input) ||
+      Object.keys(input).length !== allowedKeys.length ||
+      Object.keys(input).some(
+        (key) => !allowedKeys.includes(key)
+      )
+    ) {
+      throw new HttpsError(
+        "invalid-argument",
+        "Los datos de consulta no son válidos."
+      );
+    }
+
+    const validateId = (value: unknown): string => {
+      if (
+        typeof value !== "string" ||
+        !/^[a-zA-Z0-9_-]{1,128}$/.test(value) ||
+        /^__.*__$/.test(value)
+      ) {
+        throw new HttpsError(
+          "invalid-argument",
+          "El identificador no es válido."
+        );
+      }
+
+      return value;
+    };
+
+    const clientId = validateId(input.clientId);
+    const appointmentId = validateId(input.appointmentId);
+    const episodeId = validateId(input.episodeId);
+    const sessionId = validateId(input.sessionId);
+
+    const userRecord = await getAuth().getUser(uid);
+
+    if (userRecord.disabled) {
+      throw new HttpsError(
+        "permission-denied",
+        "La cuenta está deshabilitada."
+      );
+    }
+
+    const userRef = db
+      .collection("users")
+      .doc(uid);
+
+    const centerRef = db
+      .collection("centers")
+      .doc(CENTER_ID);
+
+    const clientRef = centerRef
+      .collection("clients")
+      .doc(clientId);
+
+    const appointmentRef = centerRef
+      .collection("appointments")
+      .doc(appointmentId);
+
+    const episodeRef = clientRef
+      .collection("clinicalEpisodes")
+      .doc(episodeId);
+
+    const sessionRef = episodeRef
+      .collection("sessions")
+      .doc(sessionId);
+
+    return db.runTransaction(async (transaction) => {
+
+      // Comprobar permisos antes de acceder
+      // a los documentos clínicos.
+
+      const [
+        userSnapshot,
+        centerSnapshot,
+        clientSnapshot,
+      ] = await Promise.all([
+        transaction.get(userRef),
+        transaction.get(centerRef),
+        transaction.get(clientRef),
+      ]);
+
+      const userData = userSnapshot.data();
+      const centerData = centerSnapshot.data();
+      const clientData = clientSnapshot.data();
+
+      if (
+        !userSnapshot.exists ||
+        !centerSnapshot.exists ||
+        !clientSnapshot.exists ||
+        !userData ||
+        !centerData ||
+        !clientData
+      ) {
+        throw new HttpsError(
+          "not-found",
+          "No se ha encontrado el usuario, centro o paciente."
+        );
+      }
+
+      const roles: string[] =
+        Array.isArray(userData.roles)
+          ? userData.roles
+          : [];
+
+      const isOwner =
+        roles.includes("owner") &&
+        centerData.ownerActivated === true &&
+        centerData.ownerUid === uid;
+
+      const isDeveloper =
+        roles.includes("developer") &&
+        clientData.isTest === true;
+
+      if (
+        userData.centerId !== CENTER_ID ||
+        (!isOwner && !isDeveloper)
+      ) {
+        throw new HttpsError(
+          "permission-denied",
+          "No tienes permisos para consultar esta sesión."
+        );
+      }
+
+      if (
+        clientData.deleted !== undefined &&
+        clientData.deleted !== false
+      ) {
+        throw new HttpsError(
+          "failed-precondition",
+          "El paciente no está disponible."
+        );
+      }
+
+      // Validar primero la cita.
+
+      const appointmentSnapshot =
+        await transaction.get(appointmentRef);
+
+      const appointmentData =
+        appointmentSnapshot.data();
+
+      if (
+        !appointmentSnapshot.exists ||
+        !appointmentData
+      ) {
+        throw new HttpsError(
+          "not-found",
+          "La cita no existe."
+        );
+      }
+
+      if (appointmentData.clientId !== clientId) {
+        throw new HttpsError(
+          "permission-denied",
+          "La cita no pertenece al paciente."
+        );
+      }
+
+      if (
+        appointmentData.deleted !== false ||
+        !["in_progress", "completed"].includes(
+          appointmentData.status
+        ) ||
+        appointmentData.clinicalEpisodeId !== episodeId ||
+        appointmentData.clinicalSessionId !== sessionId
+      ) {
+        throw new HttpsError(
+          "failed-precondition",
+          "La vinculación clínica de la cita no es válida."
+        );
+      }
+
+      // Comprobar que el episodio existe.
+
+      const episodeSnapshot =
+        await transaction.get(episodeRef);
+
+      const episodeData = episodeSnapshot.data();
+
+      if (
+        !episodeSnapshot.exists ||
+        !episodeData
+      ) {
+        throw new HttpsError(
+          "not-found",
+          "El episodio clínico no existe."
+        );
+      }
+
+      if (
+        !["open", "closed"].includes(
+          episodeData.status
+        )
+      ) {
+        throw new HttpsError(
+          "failed-precondition",
+          "El estado del episodio no es válido."
+        );
+      }
+
+      // Consultar exclusivamente la sesión solicitada.
+
+      const sessionSnapshot =
+        await transaction.get(sessionRef);
+
+      const sessionData = sessionSnapshot.data();
+
+      if (
+        !sessionSnapshot.exists ||
+        !sessionData
+      ) {
+        throw new HttpsError(
+          "not-found",
+          "La sesión clínica no existe."
+        );
+      }
+
+      if (
+        sessionData.deleted !== undefined &&
+        sessionData.deleted !== false
+      ) {
+        throw new HttpsError(
+          "failed-precondition",
+          "La sesión clínica no está disponible."
+        );
+      }
+
+      if (
+        sessionData.appointmentId !== appointmentId ||
+        sessionData.sessionDate !== appointmentData.dateISO
+      ) {
+        throw new HttpsError(
+          "failed-precondition",
+          "La vinculación de la sesión clínica no es válida."
+        );
+      }
+
+      const sessionDate = sessionData.sessionDate;
+
+      if (
+        typeof sessionDate !== "string" ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(sessionDate)
+      ) {
+        throw new HttpsError(
+          "failed-precondition",
+          "La fecha de la sesión no es válida."
+        );
+      }
+
+      const parsedDate =
+        new Date(`${sessionDate}T00:00:00.000Z`);
+
+      if (
+        sessionDate.startsWith("0000-") ||
+        Number.isNaN(parsedDate.getTime()) ||
+        parsedDate.toISOString().slice(0, 10) !== sessionDate
+      ) {
+        throw new HttpsError(
+          "failed-precondition",
+          "La fecha de la sesión no es válida."
+        );
+      }
+
+      const painLevel = sessionData.painLevel;
+
+      if (
+        typeof painLevel !== "number" ||
+        !Number.isInteger(painLevel) ||
+        painLevel < 0 ||
+        painLevel > 10
+      ) {
+        throw new HttpsError(
+          "failed-precondition",
+          "El nivel de dolor de la sesión no es válido."
+        );
+      }
+
+      const readString = (value: unknown): string =>
+        typeof value === "string" ? value : "";
+
+      const toISOString = (
+        value: unknown
+      ): string | null =>
+        value instanceof Timestamp
+          ? value.toDate().toISOString()
+          : null;
+
+      return {
+        success: true,
+        clientId,
+        appointmentId,
+        episodeId,
+        sessionId,
+
+        episode: {
+          episodeId,
+          clientId,
+          title: readString(episodeData.title),
+          status: episodeData.status,
+        },
+
+        session: {
+          sessionId,
+          episodeId,
+          clientId,
+          appointmentId,
+
+          sessionDate,
+          painLevel,
+
+          symptoms: readString(sessionData.symptoms),
+          treatment: readString(sessionData.treatment),
+          exercises: readString(sessionData.exercises),
+          evolution: readString(sessionData.evolution),
+
+          professionalId: readString(
+            sessionData.professionalId
+          ),
+
+          createdBy: readString(
+            sessionData.createdBy
+          ),
+
+          updatedBy: readString(
+            sessionData.updatedBy
+          ),
+
+          createdAt: toISOString(
+            sessionData.createdAt
+          ),
+
+          updatedAt: toISOString(
+            sessionData.updatedAt
+          ),
+        },
+      };
+    });
+  }
+);
+
 export const getPatientClinicalSessions = onCall(
   {
     region: "europe-west1",
@@ -5840,10 +6498,27 @@ export const getPatientClinicalSessions = onCall(
       .map((document) => {
         const data = document.data();
 
+        const appointmentId = data.appointmentId ?? null;
+
+        if (
+          appointmentId !== null &&
+          (
+            typeof appointmentId !== "string" ||
+            !/^[a-zA-Z0-9_-]{1,128}$/.test(appointmentId) ||
+            /^__.*__$/.test(appointmentId)
+          )
+        ) {
+          throw new HttpsError(
+            "failed-precondition",
+            "La vinculación de la sesión clínica no es válida."
+          );
+        }
+
         return {
           sessionId: document.id,
           episodeId,
           clientId,
+          appointmentId,
 
           sessionDate: readString(data.sessionDate),
 
@@ -6224,6 +6899,56 @@ export const updatePatientClinicalSession = onCall(
 
       }
 
+      const linkedAppointmentId =
+        previousData?.appointmentId;
+
+      if (
+        linkedAppointmentId !== undefined &&
+        linkedAppointmentId !== null
+      ) {
+
+        if (
+          typeof linkedAppointmentId !== "string" ||
+          !/^[a-zA-Z0-9_-]{1,128}$/.test(linkedAppointmentId) ||
+          /^__.*__$/.test(linkedAppointmentId)
+        ) {
+          throw new HttpsError(
+            "failed-precondition",
+            "La vinculación clínica no es válida."
+          );
+        }
+
+        const linkedAppointmentSnapshot =
+          await transaction.get(
+            centerRef.collection("appointments")
+              .doc(linkedAppointmentId)
+          );
+
+        const linkedAppointment =
+          linkedAppointmentSnapshot.data();
+
+        if (
+          !linkedAppointmentSnapshot.exists ||
+          !linkedAppointment ||
+          linkedAppointment.deleted !== false ||
+          linkedAppointment.clientId !== clientId ||
+          linkedAppointment.clinicalEpisodeId !== episodeId ||
+          linkedAppointment.clinicalSessionId !== sessionId
+        ) {
+          throw new HttpsError(
+            "failed-precondition",
+            "La vinculación clínica es inconsistente."
+          );
+        }
+
+        if (sessionDate !== linkedAppointment.dateISO) {
+          throw new HttpsError(
+            "failed-precondition",
+            "No se puede cambiar la fecha de una sesión vinculada."
+          );
+        }
+      }
+
       const previousValues = {
 
         sessionDate: previousData?.sessionDate ?? "",
@@ -6253,6 +6978,9 @@ export const updatePatientClinicalSession = onCall(
       transaction.create(auditRef, {
 
         type: "updated",
+        ...(linkedAppointmentId != null
+          ? { appointmentId: linkedAppointmentId }
+          : {}),
 
         performedBy: uid,
 
@@ -6267,6 +6995,9 @@ export const updatePatientClinicalSession = onCall(
       transaction.create(episodeAuditRef, {
 
         type: "session_updated",
+        ...(linkedAppointmentId != null
+          ? { appointmentId: linkedAppointmentId }
+          : {}),
 
         sessionId,
 
@@ -6502,6 +7233,57 @@ export const deletePatientClinicalSession = onCall(
 
       }
 
+      const linkedAppointmentId =
+        sessionSnapshot.data()?.appointmentId;
+
+      if (
+        linkedAppointmentId !== undefined &&
+        linkedAppointmentId !== null
+      ) {
+
+        if (
+          typeof linkedAppointmentId !== "string" ||
+          !/^[a-zA-Z0-9_-]{1,128}$/.test(linkedAppointmentId) ||
+          /^__.*__$/.test(linkedAppointmentId)
+        ) {
+          throw new HttpsError(
+            "failed-precondition",
+            "La vinculación clínica no es válida."
+          );
+        }
+
+        const linkedAppointmentRef =
+          centerRef.collection("appointments")
+            .doc(linkedAppointmentId);
+
+        const linkedAppointmentSnapshot =
+          await transaction.get(linkedAppointmentRef);
+
+        const linkedAppointment =
+          linkedAppointmentSnapshot.data();
+
+        if (
+          !linkedAppointmentSnapshot.exists ||
+          !linkedAppointment ||
+          linkedAppointment.deleted !== false ||
+          linkedAppointment.clientId !== clientId ||
+          linkedAppointment.clinicalEpisodeId !== episodeId ||
+          linkedAppointment.clinicalSessionId !== sessionId
+        ) {
+          throw new HttpsError(
+            "failed-precondition",
+            "La vinculación clínica es inconsistente."
+          );
+        }
+
+        transaction.update(linkedAppointmentRef, {
+          clinicalEpisodeId: null,
+          clinicalSessionId: null,
+          updatedBy: uid,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+      }
+
       transaction.update(sessionRef, {
 
         deleted: true,
@@ -6519,6 +7301,9 @@ export const deletePatientClinicalSession = onCall(
       transaction.create(auditRef, {
 
         type: "deleted",
+        ...(linkedAppointmentId != null
+          ? { appointmentId: linkedAppointmentId }
+          : {}),
 
         performedBy: uid,
 
@@ -6529,6 +7314,9 @@ export const deletePatientClinicalSession = onCall(
       transaction.create(episodeAuditRef, {
 
         type: "session_deleted",
+        ...(linkedAppointmentId != null
+          ? { appointmentId: linkedAppointmentId }
+          : {}),
 
         sessionId,
 
@@ -9973,6 +10761,74 @@ export const getPatientSessionPackageMovements = onCall(
           CENTER_ID,
           request.data
         )
+    );
+  }
+);
+
+
+/**
+ * Consulta administrativa de las próximas citas
+ * y del historial de citas de un paciente.
+ *
+ * Owner: pacientes autorizados del centro.
+ * Developer: únicamente pacientes de prueba.
+ *
+ * Operación de solo lectura con paginación.
+ */
+export const getPatientAppointments = onCall(
+  {
+    region: "europe-west1",
+    enforceAppCheck: false,
+  },
+  async (request) => {
+
+    if (!request.auth) {
+      throw new HttpsError(
+        "unauthenticated",
+        "Debes iniciar sesión."
+      );
+    }
+
+    const uid = request.auth.uid;
+
+    const authUser =
+      await getAuth().getUser(uid);
+
+    if (authUser.disabled) {
+      throw new HttpsError(
+        "permission-denied",
+        "El usuario está deshabilitado."
+      );
+    }
+
+    const {
+      getPatientAppointments: queryAppointments,
+    } = await import(
+      "./appointments/appointmentPatientRepository.js"
+    );
+
+    const userRef =
+      db.collection("users").doc(uid);
+
+    const centerRef =
+      db.collection("centers").doc(CENTER_ID);
+
+    const now = new Date();
+
+    return db.runTransaction(
+      (transaction) =>
+        queryAppointments(
+          transaction,
+          centerRef,
+          userRef,
+          uid,
+          CENTER_ID,
+          request.data,
+          now
+        ),
+      {
+        readOnly: true,
+      }
     );
   }
 );
