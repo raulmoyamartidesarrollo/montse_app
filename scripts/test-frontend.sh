@@ -29,7 +29,8 @@ echo "===== COMPILAR UTILIDADES FRONTEND ====="
   src/utils/centerScheduleDates.ts \
   src/utils/centerVacationDates.ts \
   src/utils/centerVacationValidation.ts \
-  src/utils/appointmentCalendarAvailability.ts
+  src/utils/appointmentCalendarAvailability.ts \
+  src/types/centerAppointments.ts
 
 export VACATION_TEST_BUILD_DIR="$BUILD_DIR"
 

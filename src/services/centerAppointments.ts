@@ -5,7 +5,13 @@ import { functions } from '../lib/firebase';
 import {
   APPOINTMENT_TIMEZONE,
   APPOINTMENT_DURATION_MINUTES,
+  DEFAULT_PATIENT_APPOINTMENT_PAGE_SIZE,
+  MAX_PATIENT_APPOINTMENT_PAGE_SIZE,
 } from '../types/centerAppointments';
+
+import {
+  isValidDateISO,
+} from '../utils/centerScheduleDates';
 
 import {
   isCenterSchedulePermissions,
@@ -40,6 +46,10 @@ import type {
   UpdateCenterAppointmentSeriesResponse,
 
   AppointmentPreviewSummary,
+
+  GetPatientAppointmentsInput,
+  GetPatientAppointmentsResponse,
+  PatientAppointmentCursor,
 } from '../types/centerAppointments';
 
 // ==================================================
@@ -50,6 +60,11 @@ const getCenterAppointmentsCallable = httpsCallable<
   GetCenterAppointmentsInput,
   GetCenterAppointmentsResponse
 >(functions, 'getCenterAppointments');
+
+const getPatientAppointmentsCallable = httpsCallable<
+  GetPatientAppointmentsInput,
+  GetPatientAppointmentsResponse
+>(functions, 'getPatientAppointments');
 
 const getCenterAvailabilityCallable = httpsCallable<
   GetCenterAvailabilityInput,
@@ -361,6 +376,348 @@ export async function getCenterAppointments(
     ),
   };
 }
+
+// ==================================================
+// HISTORIAL DE CITAS DEL PACIENTE
+// ==================================================
+
+function isValidPatientAppointmentId(
+  value: unknown
+): value is string {
+  return (
+    typeof value === 'string' &&
+    /^[a-zA-Z0-9_-]{1,128}$/.test(value) &&
+    !/^__.*__$/.test(value)
+  );
+}
+
+function isValidPatientAppointmentTime(
+  value: unknown
+): value is string {
+  return (
+    typeof value === 'string' &&
+    /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value)
+  );
+}
+
+function isValidPatientAppointmentCursor(
+  value: unknown
+): value is PatientAppointmentCursor {
+
+  if (
+    !value ||
+    typeof value !== 'object' ||
+    Array.isArray(value)
+  ) {
+    return false;
+  }
+
+  const cursor =
+    value as Record<string, unknown>;
+
+  return (
+    Object.keys(cursor).length === 3 &&
+    isValidPatientAppointmentId(
+      cursor.appointmentId
+    ) &&
+    typeof cursor.dateISO === 'string' &&
+    isValidDateISO(cursor.dateISO) &&
+    isValidPatientAppointmentTime(
+      cursor.startTime
+    )
+  );
+}
+
+function comparePatientAppointmentPositions(
+  first: PatientAppointmentCursor,
+  second: PatientAppointmentCursor
+): number {
+
+  const firstValues = [
+    first.dateISO,
+    first.startTime,
+    first.appointmentId,
+  ];
+
+  const secondValues = [
+    second.dateISO,
+    second.startTime,
+    second.appointmentId,
+  ];
+
+  for (
+    let index = 0;
+    index < firstValues.length;
+    index += 1
+  ) {
+
+    if (
+      firstValues[index] <
+      secondValues[index]
+    ) {
+      return -1;
+    }
+
+    if (
+      firstValues[index] >
+      secondValues[index]
+    ) {
+      return 1;
+    }
+  }
+
+  return 0;
+}
+
+export async function getPatientAppointments(
+  input: GetPatientAppointmentsInput
+): Promise<GetPatientAppointmentsResponse> {
+
+  const pageSize =
+    input.pageSize === undefined
+      ? DEFAULT_PATIENT_APPOINTMENT_PAGE_SIZE
+      : input.pageSize;
+
+  if (
+    !isValidPatientAppointmentId(input.clientId) ||
+    (
+      input.view !== 'upcoming' &&
+      input.view !== 'history'
+    ) ||
+    !Number.isSafeInteger(pageSize) ||
+    pageSize < 1 ||
+    pageSize > MAX_PATIENT_APPOINTMENT_PAGE_SIZE ||
+    (
+      input.cursor !== undefined &&
+      !isValidPatientAppointmentCursor(input.cursor)
+    )
+  ) {
+    throw new Error(
+      'La consulta del historial de citas no es válida.'
+    );
+  }
+
+  const response =
+    await getPatientAppointmentsCallable({
+      clientId: input.clientId,
+      view: input.view,
+      pageSize,
+      ...(input.cursor !== undefined
+        ? { cursor: input.cursor }
+        : {}),
+    });
+
+  const data = response.data;
+
+  if (
+    !data ||
+    data.success !== true ||
+    data.clientId !== input.clientId ||
+    data.view !== input.view ||
+    data.timezone !== APPOINTMENT_TIMEZONE ||
+    !Array.isArray(data.appointments) ||
+    data.appointments.length > pageSize ||
+    typeof data.hasMore !== 'boolean'
+  ) {
+    throw new Error(
+      'No se ha podido recuperar el historial de citas.'
+    );
+  }
+
+  // El servidor puede devolver una página vacía
+  // con más documentos pendientes de examinar.
+
+  if (
+    (
+      data.hasMore &&
+      !isValidPatientAppointmentCursor(
+        data.nextCursor
+      )
+    ) ||
+    (
+      !data.hasMore &&
+      data.nextCursor !== null
+    )
+  ) {
+    throw new Error(
+      'La paginación del historial no es válida.'
+    );
+  }
+
+  const appointmentIds = new Set<string>();
+
+  const validStatuses = [
+    'pending',
+    'confirmed',
+    'in_progress',
+    'completed',
+    'cancelled',
+    'no_show',
+  ];
+
+  const direction =
+    input.view === 'upcoming'
+      ? 1
+      : -1;
+
+  let previousPosition:
+    PatientAppointmentCursor | null =
+      input.cursor ?? null;
+
+  for (const appointment of data.appointments) {
+
+    if (
+      !appointment ||
+      appointment.visibility !== 'full' ||
+      !isValidPatientAppointmentId(
+        appointment.id
+      ) ||
+      appointmentIds.has(appointment.id) ||
+      appointment.clientId !== input.clientId ||
+      appointment.deleted !== false ||
+      appointment.timezone !== APPOINTMENT_TIMEZONE ||
+      appointment.durationMinutes !==
+        APPOINTMENT_DURATION_MINUTES ||
+      typeof appointment.dateISO !== 'string' ||
+      !isValidDateISO(appointment.dateISO) ||
+      !isValidPatientAppointmentTime(
+        appointment.startTime
+      ) ||
+      !isValidPatientAppointmentTime(
+        appointment.endTime
+      ) ||
+      appointment.endTime <= appointment.startTime ||
+      !validStatuses.includes(appointment.status) ||
+      !isValidPatientAppointmentId(
+        appointment.serviceId
+      ) ||
+      !isNonEmptyString(appointment.patientName) ||
+      !isNonEmptyString(appointment.serviceName) ||
+      !isNonNegativeInteger(appointment.priceCents) ||
+      appointment.currency !== 'EUR' ||
+      (
+        appointment.source !== 'admin' &&
+        appointment.source !== 'patient'
+      ) ||
+      typeof appointment.notes !== 'string' ||
+      typeof appointment.version !== 'string' ||
+      !/^-?\d+:\d{9}$/.test(appointment.version) ||
+      (
+        appointment.recurrenceId !== null &&
+        !isValidPatientAppointmentId(
+          appointment.recurrenceId
+        )
+      ) ||
+      (
+        appointment.clinicalEpisodeId !== null &&
+        !isValidPatientAppointmentId(
+          appointment.clinicalEpisodeId
+        )
+      ) ||
+      (
+        appointment.clinicalSessionId !== null &&
+        !isValidPatientAppointmentId(
+          appointment.clinicalSessionId
+        )
+      ) ||
+      (
+        appointment.clinicalSessionId !== null &&
+        appointment.clinicalEpisodeId === null
+      ) ||
+      !isValidAppointmentPackageUsage(
+        appointment.sessionPackageUsage
+      ) ||
+      (
+        appointment.sessionPackageUsage != null &&
+        appointment.status !== 'completed' &&
+        appointment.status !== 'cancelled' &&
+        appointment.status !== 'no_show'
+      )
+    ) {
+      throw new Error(
+        'El historial contiene citas con un formato no válido.'
+      );
+    }
+
+    const position: PatientAppointmentCursor = {
+      appointmentId: appointment.id,
+      dateISO: appointment.dateISO,
+      startTime: appointment.startTime,
+    };
+
+    if (
+      previousPosition !== null &&
+      comparePatientAppointmentPositions(
+        previousPosition,
+        position
+      ) * direction >= 0
+    ) {
+      throw new Error(
+        'El orden de las citas del historial no es válido.'
+      );
+    }
+
+    appointmentIds.add(appointment.id);
+
+    previousPosition = position;
+  }
+
+  if (data.nextCursor !== null) {
+
+    if (
+      previousPosition !== null &&
+      comparePatientAppointmentPositions(
+        previousPosition,
+        data.nextCursor
+      ) * direction > 0
+    ) {
+      throw new Error(
+        'El cursor del historial no es válido.'
+      );
+    }
+
+    if (
+      input.cursor !== undefined &&
+      comparePatientAppointmentPositions(
+        input.cursor,
+        data.nextCursor
+      ) * direction >= 0
+    ) {
+      throw new Error(
+        'La paginación del historial no ha avanzado.'
+      );
+    }
+  }
+
+  return {
+    success: true,
+    clientId: data.clientId,
+    view: data.view,
+    timezone: data.timezone,
+
+    appointments: data.appointments.map(
+      (appointment) => ({
+        ...appointment,
+
+        sessionPackageUsage:
+          appointment.sessionPackageUsage == null
+            ? null
+            : {
+                ...appointment.sessionPackageUsage,
+
+                refund:
+                  appointment.sessionPackageUsage.refund ??
+                  null,
+              },
+      })
+    ),
+
+    hasMore: data.hasMore,
+
+    nextCursor: data.nextCursor,
+  };
+}
+
 
 // ==================================================
 // CONSULTAR DISPONIBILIDAD

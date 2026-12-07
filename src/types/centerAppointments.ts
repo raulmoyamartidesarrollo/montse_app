@@ -662,3 +662,48 @@ export interface GetCenterAvailabilityResponse {
 
   days: AvailabilityDay[];
 }
+
+
+// ==================================================
+// HISTORIAL DE CITAS DEL PACIENTE
+// ==================================================
+
+export type PatientAppointmentView =
+  | 'upcoming'
+  | 'history';
+
+export const DEFAULT_PATIENT_APPOINTMENT_PAGE_SIZE = 20;
+
+export const MAX_PATIENT_APPOINTMENT_PAGE_SIZE = 50;
+
+export interface PatientAppointmentCursor {
+  appointmentId: string;
+  dateISO: string;
+  startTime: string;
+}
+
+export interface GetPatientAppointmentsInput {
+  clientId: string;
+
+  view: PatientAppointmentView;
+
+  pageSize?: number;
+
+  cursor?: PatientAppointmentCursor;
+}
+
+export interface GetPatientAppointmentsResponse {
+  success: true;
+
+  clientId: string;
+
+  view: PatientAppointmentView;
+
+  timezone: typeof APPOINTMENT_TIMEZONE;
+
+  appointments: FullCenterAppointment[];
+
+  hasMore: boolean;
+
+  nextCursor: PatientAppointmentCursor | null;
+}
