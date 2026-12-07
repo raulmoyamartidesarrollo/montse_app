@@ -35,6 +35,20 @@ export interface CenterAvailabilityData
   specialSchedules: AvailabilitySpecialSchedule[];
   vacations: AvailabilityVacation[];
   appointments: AvailabilityAppointment[];
+
+  appointmentClientIds?: ReadonlyMap<string, unknown>;
+}
+
+/**
+ * Limites opcionales de lectura.
+ *
+ * Si no se indican, se conserva el comportamiento
+ * original del repositorio de disponibilidad.
+ */
+export interface CenterAvailabilityReadOptions {
+  maxAppointmentDocuments?: number;
+
+  includeAppointmentClientIds?: boolean;
 }
 
 // ==================================================
@@ -57,8 +71,26 @@ export async function readCenterAvailabilityData(
   transaction: FirebaseFirestore.Transaction,
   centerRef: FirebaseFirestore.DocumentReference,
   centerSnapshot: FirebaseFirestore.DocumentSnapshot,
-  input: AppointmentDateQuery
+  input: AppointmentDateQuery,
+  options: CenterAvailabilityReadOptions = {}
 ): Promise<CenterAvailabilityData> {
+
+  const maxAppointmentDocuments =
+    options.maxAppointmentDocuments;
+
+  if (
+    maxAppointmentDocuments !== undefined &&
+    (
+      !Number.isSafeInteger(maxAppointmentDocuments) ||
+      maxAppointmentDocuments < 1 ||
+      maxAppointmentDocuments >= Number.MAX_SAFE_INTEGER
+    )
+  ) {
+    throw new HttpsError(
+      "invalid-argument",
+      "El limite de documentos de citas no es valido."
+    );
+  }
 
   const query =
     validateAppointmentDateQuery(input);
@@ -145,7 +177,7 @@ export async function readCenterAvailabilityData(
   // CONSULTA DE CITAS
   // ------------------------------------------------
 
-  const appointmentsQuery = centerRef
+  const baseAppointmentsQuery = centerRef
     .collection("appointments")
     .where(
       "dateISO",
@@ -166,8 +198,18 @@ export async function readCenterAvailabilityData(
       "startTime",
       "endTime",
       "status",
-      "deleted"
+      "deleted",
+      ...(options.includeAppointmentClientIds
+        ? ["clientId"]
+        : [])
     );
+
+  const appointmentsQuery =
+    maxAppointmentDocuments === undefined
+      ? baseAppointmentsQuery
+      : baseAppointmentsQuery.limit(
+          maxAppointmentDocuments + 1
+        );
 
   // ------------------------------------------------
   // RECUPERAR DOCUMENTOS
@@ -182,6 +224,21 @@ export async function readCenterAvailabilityData(
     transaction.get(vacationsQuery),
     transaction.get(appointmentsQuery),
   ]);
+
+  // ------------------------------------------------
+  // COMPROBAR LIMITE DE DOCUMENTOS
+  // ------------------------------------------------
+
+  if (
+    maxAppointmentDocuments !== undefined &&
+    appointmentsSnapshot.docs.length >
+      maxAppointmentDocuments
+  ) {
+    throw new HttpsError(
+      "resource-exhausted",
+      "Se ha superado el limite de citas de la consulta."
+    );
+  }
 
   // ------------------------------------------------
   // VALIDAR Y SERIALIZAR
@@ -237,6 +294,19 @@ export async function readCenterAvailabilityData(
     specialSchedules,
     vacations,
     appointments,
+
+    ...(options.includeAppointmentClientIds
+      ? {
+          appointmentClientIds: new Map(
+            appointmentsSnapshot.docs.map(
+              (document) => [
+                document.id,
+                document.data().clientId,
+              ]
+            )
+          ),
+        }
+      : {}),
   };
 }
 

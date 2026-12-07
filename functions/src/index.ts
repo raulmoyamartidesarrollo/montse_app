@@ -1,3 +1,11 @@
+import {
+  readAdminHomeSummary,
+} from "./adminHome/adminHomeRepository";
+
+import {
+  type GetAdminHomeResponse,
+} from "./adminHome/adminHomeTypes";
+
 import { serializeCenterClient } from "./clients/clientSerializer";
 import { buildClientSearchIndexData } from "./clients/clientSearchData";
 
@@ -10826,6 +10834,145 @@ export const getPatientAppointments = onCall(
           request.data,
           now
         ),
+      {
+        readOnly: true,
+      }
+    );
+  }
+);
+
+// ==================================================
+// CONSULTAR RESUMEN DE INICIO DEL CENTRO
+// ==================================================
+
+export const getAdminHome = onCall(
+  {
+    region: "europe-west1",
+    enforceAppCheck: false,
+  },
+  async (request): Promise<GetAdminHomeResponse> => {
+
+    // ------------------------------------------------
+    // AUTENTICACION
+    // ------------------------------------------------
+
+    if (!request.auth) {
+      throw new HttpsError(
+        "unauthenticated",
+        "Debes iniciar sesión."
+      );
+    }
+
+    const uid = request.auth.uid;
+
+    // ------------------------------------------------
+    // VALIDAR PARAMETROS
+    // ------------------------------------------------
+
+    const input: unknown = request.data;
+
+    if (
+      typeof input !== "object" ||
+      input === null ||
+      Array.isArray(input) ||
+      Object.keys(input).length !== 0
+    ) {
+      throw new HttpsError(
+        "invalid-argument",
+        "La consulta de inicio no admite parámetros."
+      );
+    }
+
+    // ------------------------------------------------
+    // COMPROBAR CUENTA
+    // ------------------------------------------------
+
+    const userRecord =
+      await getAuth().getUser(uid).catch(
+        (error: unknown) => {
+
+          if (
+            typeof error === "object" &&
+            error !== null &&
+            "code" in error &&
+            error.code === "auth/user-not-found"
+          ) {
+            throw new HttpsError(
+              "permission-denied",
+              "La cuenta ya no está disponible."
+            );
+          }
+
+          // No ocultar errores de infraestructura
+          // ni convertirlos en errores de permisos.
+          throw error;
+        }
+      );
+
+    if (userRecord.disabled) {
+      throw new HttpsError(
+        "permission-denied",
+        "La cuenta está deshabilitada."
+      );
+    }
+
+    // ------------------------------------------------
+    // REFERENCIAS FIRESTORE
+    // ------------------------------------------------
+
+    const userRef = db
+      .collection("users")
+      .doc(uid);
+
+    const centerRef = db
+      .collection("centers")
+      .doc(CENTER_ID);
+
+    // ------------------------------------------------
+    // REFERENCIA TEMPORAL UNIFICADA
+    // ------------------------------------------------
+
+    const now = new Date();
+
+    // ------------------------------------------------
+    // RECUPERACION TRANSACCIONAL
+    // ------------------------------------------------
+
+    return db.runTransaction(
+      async (transaction) => {
+
+        const [
+          userSnapshot,
+          centerSnapshot,
+        ] = await Promise.all([
+          transaction.get(userRef),
+          transaction.get(centerRef),
+        ]);
+
+        // --------------------------------------------
+        // RESOLVER PERMISOS EFECTIVOS
+        // --------------------------------------------
+
+        const role =
+          resolveAppointmentManagementRole(
+            uid,
+            CENTER_ID,
+            userSnapshot.data(),
+            centerSnapshot.data()
+          );
+
+        // --------------------------------------------
+        // RECUPERAR RESUMEN AUTORIZADO
+        // --------------------------------------------
+
+        return readAdminHomeSummary(
+          transaction,
+          centerRef,
+          centerSnapshot,
+          role,
+          now
+        );
+      },
       {
         readOnly: true,
       }

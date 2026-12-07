@@ -28,9 +28,32 @@ import AdminMoreNavigator from './AdminMoreNavigator';
 import AdminPatientsNavigator from './AdminPatientsNavigator';
 import AdminServicesNavigator from './AdminServicesNavigator';
 
+// ==================================================
+// ACCIONES DE ACCESO DIRECTO A AGENDA
+// ==================================================
+
+export type AdminAgendaAction =
+  | {
+      type: 'day';
+      dateISO: string;
+    }
+  | {
+      type: 'create';
+      dateISO: string;
+    }
+  | {
+      type: 'appointment';
+      dateISO: string;
+      appointmentId: string;
+    };
+
 export type AdminTabParamList = {
   Inicio: undefined;
-  Agenda: undefined;
+  Agenda:
+    | {
+        action?: AdminAgendaAction;
+      }
+    | undefined;
   Pacientes:
     | NavigatorScreenParams<AdminPatientsStackParamList>
     | undefined;
