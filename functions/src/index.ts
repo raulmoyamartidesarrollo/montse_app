@@ -9976,3 +9976,71 @@ export const getPatientSessionPackageMovements = onCall(
     );
   }
 );
+
+
+/**
+ * Consulta administrativa de las próximas citas
+ * y del historial de citas de un paciente.
+ *
+ * Owner: pacientes autorizados del centro.
+ * Developer: únicamente pacientes de prueba.
+ *
+ * Operación de solo lectura con paginación.
+ */
+export const getPatientAppointments = onCall(
+  {
+    region: "europe-west1",
+    enforceAppCheck: false,
+  },
+  async (request) => {
+
+    if (!request.auth) {
+      throw new HttpsError(
+        "unauthenticated",
+        "Debes iniciar sesión."
+      );
+    }
+
+    const uid = request.auth.uid;
+
+    const authUser =
+      await getAuth().getUser(uid);
+
+    if (authUser.disabled) {
+      throw new HttpsError(
+        "permission-denied",
+        "El usuario está deshabilitado."
+      );
+    }
+
+    const {
+      getPatientAppointments: queryAppointments,
+    } = await import(
+      "./appointments/appointmentPatientRepository.js"
+    );
+
+    const userRef =
+      db.collection("users").doc(uid);
+
+    const centerRef =
+      db.collection("centers").doc(CENTER_ID);
+
+    const now = new Date();
+
+    return db.runTransaction(
+      (transaction) =>
+        queryAppointments(
+          transaction,
+          centerRef,
+          userRef,
+          uid,
+          CENTER_ID,
+          request.data,
+          now
+        ),
+      {
+        readOnly: true,
+      }
+    );
+  }
+);
