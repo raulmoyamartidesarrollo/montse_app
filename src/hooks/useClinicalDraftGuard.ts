@@ -10,12 +10,14 @@ import {
 interface Options {
   dirty: boolean;
   saving?: boolean;
+  uncertain?: boolean;
   enabled?: boolean;
 }
 
 export function useClinicalDraftGuard({
   dirty,
   saving = false,
+  uncertain = false,
   enabled = true,
 }: Options) {
   const draftId = useId();
@@ -37,11 +39,13 @@ export function useClinicalDraftGuard({
     registerDraft(draftId, {
       dirty,
       saving,
+      uncertain,
     });
   }, [
     draftId,
     dirty,
     saving,
+    uncertain,
     enabled,
     registerDraft,
     unregisterDraft,

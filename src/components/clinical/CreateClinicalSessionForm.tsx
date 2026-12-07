@@ -1,5 +1,10 @@
 import { useClinicalDraftGuard } from '../../hooks/useClinicalDraftGuard';
 
+import {
+  canResetClinicalCreation,
+  getClinicalCreationRejectionMessage,
+} from '../../utils/clinicalCreationRetry';
+
 import React, { useRef, useState } from 'react';
 
 import {
@@ -34,9 +39,29 @@ interface Props {
   onSaved: () => void;
   onCancel: () => void;
   session?: ClinicalSession;
+
+  linkedAppointment?: {
+    id: string;
+    dateISO: string;
+  };
 }
 
 const MAX_TEXT_LENGTH = 5000;
+
+function createClinicalRequestId(): string {
+  return [
+    'clinical',
+    Date.now().toString(36),
+    Math.random().toString(36).slice(2),
+    Math.random().toString(36).slice(2),
+    Math.random().toString(36).slice(2),
+  ].join('-');
+}
+
+type PendingClinicalCreation = {
+  requestId: string;
+  fingerprint: string;
+};
 
 const getTodayLocal = (): string => {
   const now = new Date();
@@ -106,11 +131,18 @@ export default function CreateClinicalSessionForm({
   onSaved,
   onCancel,
   session,
+  linkedAppointment,
 }: Props) {
   const isEditing = Boolean(session);
 
+  const dateLocked =
+    session?.appointmentId != null ||
+    (!isEditing && linkedAppointment !== undefined);
+
   const [sessionDate, setSessionDate] = useState(
-    session?.sessionDate ?? getTodayLocal()
+    session?.sessionDate ??
+    linkedAppointment?.dateISO ??
+    getTodayLocal()
   );
 
   const [showDatePicker, setShowDatePicker] =
@@ -127,10 +159,19 @@ export default function CreateClinicalSessionForm({
   const [saving, setSaving] = useState(false);
   const [savedSuccessfully, setSavedSuccessfully] = useState(false);
 
+  const [creationUncertain, setCreationUncertain] =
+    useState(false);
+
   const savingRef = useRef(false);
   const savedRef = useRef(false);
 
+  const pendingCreationRef =
+    useRef<PendingClinicalCreation | null>(null);
+
   const formLocked = saving || savedSuccessfully;
+
+  const fieldsLocked =
+    formLocked || creationUncertain;
 
   const [initialDate] = useState(sessionDate);
 
@@ -145,12 +186,41 @@ export default function CreateClinicalSessionForm({
     );
 
   useClinicalDraftGuard({
-    dirty: hasChanges,
+    dirty: hasChanges || creationUncertain,
     saving,
+    uncertain: creationUncertain,
   });
 
   const handleCancel = () => {
     if (savingRef.current || savedRef.current) return;
+
+    if (pendingCreationRef.current) {
+      Alert.alert(
+        'Guardado pendiente de comprobar',
+        'La sesión podría estar guardada. Reintenta la operación antes de salir. Si abandonas el formulario, revisa el historial clínico antes de registrar otra sesión.',
+        [
+          {
+            text: 'Continuar',
+            style: 'cancel',
+          },
+          {
+            text: 'Salir igualmente',
+            style: 'destructive',
+            onPress: () => {
+              if (
+                !savingRef.current &&
+                !savedRef.current
+              ) {
+                onCancel();
+              }
+            },
+          },
+        ],
+        { cancelable: false }
+      );
+
+      return;
+    }
 
     if (!hasChanges) {
       onCancel();
@@ -176,6 +246,23 @@ export default function CreateClinicalSessionForm({
 
   const handleSave = async () => {
     if (savingRef.current || savedRef.current) {
+      return;
+    }
+
+    const expectedDate = session?.appointmentId != null
+      ? session.sessionDate
+      : !isEditing
+        ? linkedAppointment?.dateISO
+        : undefined;
+
+    if (
+      expectedDate !== undefined &&
+      sessionDate !== expectedDate
+    ) {
+      Alert.alert(
+        'Fecha vinculada',
+        'La fecha debe coincidir con la cita asociada.'
+      );
       return;
     }
 
@@ -213,6 +300,9 @@ export default function CreateClinicalSessionForm({
       return;
     }
 
+    const wasPreviouslyUncertain =
+      pendingCreationRef.current !== null;
+
     try {
       savingRef.current = true;
       setSaving(true);
@@ -229,23 +319,75 @@ export default function CreateClinicalSessionForm({
         evolution: evolution.trim(),
       };
 
+      let alreadyCreated = false;
+
       if (session) {
         await updatePatientClinicalSession({
           ...input,
           sessionId: session.sessionId,
         });
       } else {
-        await createPatientClinicalSession(input);
+
+        const creationInput = {
+          ...input,
+          ...(linkedAppointment
+            ? { appointmentId: linkedAppointment.id }
+            : {}),
+        };
+
+        const fingerprint = JSON.stringify(
+          creationInput
+        );
+
+        const pending = pendingCreationRef.current;
+
+        if (
+          pending &&
+          pending.fingerprint !== fingerprint
+        ) {
+          Alert.alert(
+            'Guardado pendiente de comprobar',
+            'La operación anterior podría haberse guardado. Recupera los valores originales antes de reintentar para evitar duplicados.'
+          );
+
+          return;
+        }
+
+        if (!pendingCreationRef.current) {
+          pendingCreationRef.current = {
+            requestId: createClinicalRequestId(),
+            fingerprint,
+          };
+        }
+
+        const result =
+          await createPatientClinicalSession({
+            ...creationInput,
+            requestId:
+              pendingCreationRef.current.requestId,
+          });
+
+        alreadyCreated =
+          result.alreadyCreated === true;
+
+        pendingCreationRef.current = null;
+        setCreationUncertain(false);
       }
 
       savedRef.current = true;
       setSavedSuccessfully(true);
 
       Alert.alert(
-        isEditing ? 'Sesión actualizada' : 'Sesión registrada',
+        isEditing
+          ? 'Sesión actualizada'
+          : alreadyCreated
+            ? 'Sesión recuperada'
+            : 'Sesión registrada',
         isEditing
           ? 'Los cambios se han guardado correctamente.'
-          : 'La sesión clínica se ha guardado correctamente.',
+          : alreadyCreated
+            ? 'La sesión ya estaba guardada. Se ha recuperado correctamente sin crear duplicados.'
+            : 'La sesión clínica se ha guardado correctamente.',
         [
           {
             text: 'Aceptar',
@@ -255,15 +397,45 @@ export default function CreateClinicalSessionForm({
         { cancelable: false }
       );
     } catch (error) {
-      console.error(
-        'Error al registrar la sesión clínica:',
-        error
-      );
 
-      Alert.alert(
-        'Error',
-        'No se ha podido registrar la sesión. Comprueba tu conexión e inténtalo de nuevo.'
-      );
+      // No registrar contenido clinico ni payloads.
+      console.warn('Error de guardado clinico.');
+
+      if (!isEditing && pendingCreationRef.current) {
+
+        if (
+          canResetClinicalCreation(
+            error,
+            wasPreviouslyUncertain
+          )
+        ) {
+          pendingCreationRef.current = null;
+          setCreationUncertain(false);
+
+          Alert.alert(
+            'No se ha registrado la sesión',
+            getClinicalCreationRejectionMessage(error)
+          );
+
+        } else {
+
+          setCreationUncertain(true);
+
+          Alert.alert(
+            'Guardado no confirmado',
+            'La sesión podría estar guardada. Los datos se mantienen protegidos. Reintenta la misma operación para comprobar el resultado sin crear duplicados.'
+          );
+
+        }
+
+      } else {
+
+        Alert.alert(
+          'Error',
+          'No se ha podido confirmar el guardado de los cambios.'
+        );
+
+      }
     } finally {
       savingRef.current = false;
       setSaving(false);
@@ -288,7 +460,7 @@ export default function CreateClinicalSessionForm({
         multiline
         textAlignVertical="top"
         maxLength={MAX_TEXT_LENGTH}
-        editable={!formLocked}
+        editable={!fieldsLocked}
       />
     </View>
   );
@@ -335,11 +507,22 @@ export default function CreateClinicalSessionForm({
 
           <Pressable
             style={styles.dateButton}
-            disabled={formLocked}
+            disabled={fieldsLocked || dateLocked}
             accessibilityRole="button"
-            accessibilityLabel="Seleccionar fecha de la sesión"
-            accessibilityState={{ expanded: showDatePicker }}
-            onPress={() => setShowDatePicker((current) => !current)}
+            accessibilityLabel={
+              dateLocked
+                ? "Fecha vinculada a la cita"
+                : "Seleccionar fecha de la sesión"
+            }
+            accessibilityState={{
+              expanded: showDatePicker,
+              disabled: fieldsLocked || dateLocked,
+            }}
+            onPress={() => {
+              if (!dateLocked && !fieldsLocked) {
+                setShowDatePicker((current) => !current);
+              }
+            }}
           >
             <Ionicons
               name="calendar-outline"
@@ -352,13 +535,19 @@ export default function CreateClinicalSessionForm({
             </Text>
 
             <Ionicons
-              name={showDatePicker ? 'chevron-up' : 'chevron-down'}
+              name={
+                dateLocked
+                  ? 'lock-closed-outline'
+                  : showDatePicker
+                    ? 'chevron-up'
+                    : 'chevron-down'
+              }
               size={20}
               color={colors.textMuted}
             />
           </Pressable>
 
-          {showDatePicker && (
+          {showDatePicker && !dateLocked && !fieldsLocked && (
             <View style={styles.datePickerContainer}>
               <DateTimePicker
                 value={parseLocalDate(sessionDate)}
@@ -406,11 +595,14 @@ export default function CreateClinicalSessionForm({
             {Array.from({ length: 11 }, (_, index) => (
               <Pressable
                 key={index}
-                disabled={formLocked}
+                disabled={fieldsLocked}
                 onPress={() => setPainLevel(index)}
                 accessibilityRole="button"
                 accessibilityLabel={`EVA ${index}: ${getPainLabel(index)}`}
-                accessibilityState={{ selected: painLevel === index }}
+                accessibilityState={{
+                  selected: painLevel === index,
+                  disabled: fieldsLocked,
+                }}
                 style={[
                   styles.painButton,
                   painLevel === index && {
@@ -474,6 +666,32 @@ export default function CreateClinicalSessionForm({
           'Describe la respuesta al tratamiento y la evolución...'
         )}
 
+        {creationUncertain && (
+          <View
+            style={styles.uncertainNotice}
+            accessibilityRole="alert"
+          >
+            <Ionicons
+              name="warning-outline"
+              size={24}
+              color="#92400E"
+            />
+
+            <View style={styles.uncertainNoticeContent}>
+              <Text style={styles.uncertainNoticeTitle}>
+                Guardado pendiente de confirmar
+              </Text>
+
+              <Text style={styles.uncertainNoticeText}>
+                La sesión podría estar registrada.
+                Los datos están protegidos temporalmente.
+                Pulsa Reintentar guardado para comprobar
+                el resultado sin crear duplicados.
+              </Text>
+            </View>
+          </View>
+        )}
+
         <View style={styles.actions}>
           <Pressable
             style={styles.cancelButton}
@@ -492,19 +710,32 @@ export default function CreateClinicalSessionForm({
             ]}
             onPress={() => void handleSave()}
             disabled={formLocked}
+            accessibilityLabel={
+              creationUncertain
+                ? 'Reintentar guardado de la sesión'
+                : 'Guardar sesión clínica'
+            }
           >
             {saving ? (
               <ActivityIndicator color="#FFFFFF" />
             ) : (
               <>
                 <Ionicons
-                  name="save-outline"
+                  name={
+                    creationUncertain
+                      ? 'refresh-outline'
+                      : 'save-outline'
+                  }
                   size={18}
                   color="#FFFFFF"
                 />
 
                 <Text style={styles.saveButtonText}>
-                  {isEditing ? 'Guardar cambios' : 'Guardar sesión'}
+                  {creationUncertain
+                    ? 'Reintentar guardado'
+                    : isEditing
+                      ? 'Guardar cambios'
+                      : 'Guardar sesión'}
                 </Text>
               </>
             )}
@@ -516,6 +747,35 @@ export default function CreateClinicalSessionForm({
 }
 
 const styles = StyleSheet.create({
+  uncertainNotice: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 12,
+    padding: 16,
+    marginVertical: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#FCD34D',
+    backgroundColor: '#FFFBEB',
+  },
+
+  uncertainNoticeContent: {
+    flex: 1,
+  },
+
+  uncertainNoticeTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#92400E',
+    marginBottom: 6,
+  },
+
+  uncertainNoticeText: {
+    fontSize: 13,
+    lineHeight: 20,
+    color: '#78350F',
+  },
+
   container: {
     flex: 1,
     backgroundColor: colors.background,

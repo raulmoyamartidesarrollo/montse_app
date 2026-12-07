@@ -22,7 +22,7 @@ import {
 interface Props {
   clientId: string;
   onCancel: () => void;
-  onCreated: () => void;
+  onCreated: (episodeId: string) => void;
 }
 
 export default function CreateClinicalEpisodeForm({
@@ -107,7 +107,8 @@ export default function CreateClinicalEpisodeForm({
       savingRef.current = true;
       setSaving(true);
 
-      await createPatientClinicalEpisode(input);
+      const result =
+        await createPatientClinicalEpisode(input);
 
       savedRef.current = true;
       setSavedSuccessfully(true);
@@ -117,9 +118,9 @@ export default function CreateClinicalEpisodeForm({
         'El episodio clínico se ha creado correctamente.'
       );
 
-      onCreated();
+      onCreated(result.episodeId);
     } catch (error) {
-      console.error('Error creando episodio clínico:', error);
+      console.error('Error creando episodio clínico.');
 
       Alert.alert(
         'Error',

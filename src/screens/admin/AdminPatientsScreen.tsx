@@ -1,3 +1,19 @@
+import PatientAppointmentHistory from '../../components/admin/appointments/PatientAppointmentHistory';
+
+import AppointmentDetailModal from '../../components/admin/agenda/AppointmentDetailModal';
+
+import CreateAppointmentModal from '../../components/admin/agenda/CreateAppointmentModal';
+
+import {
+  getCenterTodayISO,
+} from '../../utils/centerScheduleDates';
+
+import EditAppointmentModal from '../../components/admin/agenda/EditAppointmentModal';
+
+import type {
+  FullCenterAppointment,
+} from '../../types/centerAppointments';
+
 import React, {
   useCallback,
   useEffect,
@@ -9,6 +25,7 @@ import React, {
 import {
   ActivityIndicator,
   Alert,
+  AppState,
   FlatList,
   Modal,
   Pressable,
@@ -34,7 +51,16 @@ import type {
 
 import type {
   AdminPatientsStackParamList,
+  ClinicalAppointmentNavigation,
 } from '../../navigation/AdminPatientsNavigator';
+
+import type {
+  AppointmentClinicalAction,
+} from '../../utils/appointmentClinicalAction';
+
+import {
+  getAdminNavigationGuard,
+} from '../../navigation/AdminNavigationGuard';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import AdminHeader from '../../components/admin/AdminHeader';
@@ -276,8 +302,61 @@ const [generatedCodeExpiresAt, setGeneratedCodeExpiresAt] =
   const [assigningPackageClient, setAssigningPackageClient] =
     useState<CenterClient | null>(null);
 
+  const [
+    selectedPatientAppointment,
+    setSelectedPatientAppointment,
+  ] = useState<FullCenterAppointment | null>(null);
+
+  const [
+    editingPatientAppointment,
+    setEditingPatientAppointment,
+  ] = useState<FullCenterAppointment | null>(null);
+
+  const [
+    appointmentRevision,
+    setAppointmentRevision,
+  ] = useState(0);
+
+  const [
+    creatingPatientAppointment,
+    setCreatingPatientAppointment,
+  ] = useState<CenterClient | null>(null);
+
+  const appointmentPatientRef =
+    useRef<CenterClient | null>(null);
+
+  const appointmentTransitionRef =
+    useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const appointmentFlowRef = useRef(0);
+
+  const clinicalReturnPatientIdRef =
+    useRef<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      appointmentFlowRef.current += 1;
+
+      if (appointmentTransitionRef.current !== null) {
+        clearTimeout(appointmentTransitionRef.current);
+      }
+
+      appointmentPatientRef.current = null;
+      clinicalReturnPatientIdRef.current = null;
+    };
+  }, []);
+
 type PendingPatientAction =
   | { type: 'edit' }
+  | {
+      type: 'createAppointment';
+      client: CenterClient;
+    }
+  | {
+      type: 'appointmentDetail';
+      client: CenterClient;
+      appointment: FullCenterAppointment;
+    }
   | {
       type: 'assignPackage';
       client: CenterClient;
@@ -312,7 +391,30 @@ const finishPatientModalAction = () => {
     return;
   }
 
+  if (action.type === 'createAppointment') {
+
+    appointmentPatientRef.current = action.client;
+
+    setCreatingPatientAppointment(action.client);
+
+    return;
+  }
+
+  if (action.type === 'appointmentDetail') {
+
+    appointmentPatientRef.current = action.client;
+
+    setSelectedPatientAppointment(
+      action.appointment
+    );
+
+    return;
+  }
+
   navigation.navigate('PatientClinicalHistory', {
+    appointmentContext: undefined,
+    initialEpisodeId: undefined,
+    returnTo: undefined,
     clientId: action.clientId,
     patientName: action.patientName,
   });
@@ -350,12 +452,16 @@ const [updatingStatusClientId, setUpdatingStatusClientId] =
 
         setRemoteRevision((previous) => previous + 1);
 
+        return result;
+
       } catch (err) {
-        console.error('Error cargando pacientes:', err);
+        console.error('Error cargando pacientes.');
 
         setError(
           'No se ha podido cargar el listado de pacientes.'
         );
+
+        return null;
       } finally {
         setLoading(false);
         setRefreshing(false);
@@ -366,8 +472,67 @@ const [updatingStatusClientId, setUpdatingStatusClientId] =
 
   useFocusEffect(
     useCallback(() => {
-      void loadClients();
-    }, [loadClients])
+      let active = true;
+
+      const returnPatientId =
+        clinicalReturnPatientIdRef.current;
+
+      const refreshPatients = async () => {
+        const refreshedClients = await loadClients();
+
+        if (
+          !active ||
+          !navigation.isFocused() ||
+          AppState.currentState !== 'active' ||
+          !returnPatientId ||
+          clinicalReturnPatientIdRef.current !==
+            returnPatientId
+        ) {
+          return;
+        }
+
+        clinicalReturnPatientIdRef.current = null;
+
+        // No recuperar una ficha a partir de datos antiguos.
+        if (!refreshedClients) {
+          setRemoteSelectedClient(null);
+          setSelectedClientId(null);
+
+          return;
+        }
+
+        const refreshedPatient = refreshedClients.find(
+          (client) =>
+            client.id === returnPatientId &&
+            !client.deleted
+        );
+
+        if (!refreshedPatient) {
+          setRemoteSelectedClient(null);
+          setSelectedClientId(null);
+
+          return;
+        }
+
+        setRemoteSelectedClient(refreshedPatient);
+
+        setAppointmentRevision(
+          (previous) => previous + 1
+        );
+
+        setPackagesRevision(
+          (previous) => previous + 1
+        );
+
+        setSelectedClientId(returnPatientId);
+      };
+
+      void refreshPatients();
+
+      return () => {
+        active = false;
+      };
+    }, [loadClients, navigation])
   );
 
   // ==================================================
@@ -783,6 +948,282 @@ const [updatingStatusClientId, setUpdatingStatusClientId] =
     patientPackages?.clientId === packageClientId
       ? patientPackages
       : null;
+
+  // ==================================================
+  // GESTION DE CITAS DESDE LA FICHA DEL PACIENTE
+  // ==================================================
+
+  const scheduleAppointmentTransition = useCallback(
+    (action: () => void) => {
+
+      if (appointmentTransitionRef.current !== null) {
+        clearTimeout(appointmentTransitionRef.current);
+      }
+
+      appointmentTransitionRef.current = setTimeout(() => {
+
+        appointmentTransitionRef.current = null;
+
+        action();
+
+      }, 400);
+
+    },
+    []
+  );
+
+  const handleCreatePatientAppointment = () => {
+
+    if (
+      !selectedClient ||
+      selectedClient.deleted ||
+      selectedClient.status !== 'active' ||
+      pendingPatientActionRef.current ||
+      appointmentPatientRef.current ||
+      appointmentTransitionRef.current !== null
+    ) {
+      return;
+    }
+
+    appointmentFlowRef.current += 1;
+
+    appointmentPatientRef.current = selectedClient;
+
+    pendingPatientActionRef.current = {
+      type: 'createAppointment',
+      client: selectedClient,
+    };
+
+    setGeneratedLinkingCode(null);
+    setGeneratedCodeExpiresAt(null);
+
+    setSelectedClientId(null);
+
+    if (Platform.OS === 'android') {
+
+      scheduleAppointmentTransition(
+        finishPatientModalAction
+      );
+
+    }
+  };
+
+  const handleOpenPatientAppointment = (
+    appointment: FullCenterAppointment
+  ) => {
+
+    if (
+      !selectedClient ||
+      selectedClient.deleted ||
+      appointment.deleted ||
+      appointment.visibility !== 'full' ||
+      appointment.clientId !== selectedClient.id ||
+      pendingPatientActionRef.current ||
+      appointmentPatientRef.current
+    ) {
+      return;
+    }
+
+    appointmentFlowRef.current += 1;
+
+    appointmentPatientRef.current = selectedClient;
+
+    pendingPatientActionRef.current = {
+      type: 'appointmentDetail',
+      client: selectedClient,
+      appointment,
+    };
+
+    setGeneratedLinkingCode(null);
+    setGeneratedCodeExpiresAt(null);
+
+    setSelectedClientId(null);
+
+    if (Platform.OS === 'android') {
+
+      scheduleAppointmentTransition(
+        finishPatientModalAction
+      );
+
+    }
+  };
+
+  const returnToAppointmentPatient = useCallback(() => {
+
+    const client = appointmentPatientRef.current;
+
+    if (!client) {
+      return;
+    }
+
+    appointmentPatientRef.current = null;
+
+    setSelectedPatientAppointment(null);
+    setEditingPatientAppointment(null);
+    setCreatingPatientAppointment(null);
+
+    scheduleAppointmentTransition(() => {
+
+      setRemoteSelectedClient(client);
+
+      setAppointmentRevision(
+        (previous) => previous + 1
+      );
+
+      setPackagesRevision(
+        (previous) => previous + 1
+      );
+
+      setSelectedClientId(client.id);
+
+    });
+
+  }, [scheduleAppointmentTransition]);
+
+  const handleClinicalAppointmentAction = (
+    action: Exclude<
+      AppointmentClinicalAction,
+      { type: 'unavailable' }
+    >
+  ) => {
+
+    const client = appointmentPatientRef.current;
+    const appointment = selectedPatientAppointment;
+    const flow = appointmentFlowRef.current;
+
+    if (
+      !client ||
+      client.deleted ||
+      !appointment ||
+      appointment.deleted ||
+      client.id !== action.clientId ||
+      appointment.clientId !== client.id ||
+      appointment.id !== action.appointmentId ||
+      appointmentTransitionRef.current !== null ||
+      AppState.currentState !== 'active' ||
+      !navigation.isFocused()
+    ) {
+      return;
+    }
+
+    const appointmentContext: ClinicalAppointmentNavigation =
+      action.type === 'create'
+        ? {
+            type: 'create',
+            appointmentId: action.appointmentId,
+            dateISO: action.dateISO,
+          }
+        : {
+            type: 'view',
+            appointmentId: action.appointmentId,
+            episodeId: action.episodeId,
+            sessionId: action.sessionId,
+          };
+
+    const openClinicalHistory = () => {
+
+      if (
+        appointmentFlowRef.current !== flow ||
+        appointmentPatientRef.current?.id !== client.id ||
+        appointmentTransitionRef.current !== null ||
+        AppState.currentState !== 'active' ||
+        !navigation.isFocused()
+      ) {
+        return;
+      }
+
+      appointmentFlowRef.current += 1;
+
+      const nextFlow = appointmentFlowRef.current;
+
+      appointmentPatientRef.current = null;
+
+      setSelectedPatientAppointment(null);
+      setEditingPatientAppointment(null);
+      setCreatingPatientAppointment(null);
+
+      setAppointmentRevision(
+        (previous) => previous + 1
+      );
+
+      scheduleAppointmentTransition(() => {
+
+        if (
+          appointmentFlowRef.current !== nextFlow ||
+          AppState.currentState !== 'active' ||
+          !navigation.isFocused()
+        ) {
+          return;
+        }
+
+        clinicalReturnPatientIdRef.current =
+          client.id;
+
+        navigation.push('PatientClinicalHistory', {
+          clientId: client.id,
+          patientName: getFullName(client),
+          appointmentContext,
+          initialEpisodeId: undefined,
+          returnTo: undefined,
+        });
+
+      });
+    };
+
+    const guard = getAdminNavigationGuard();
+
+    if (guard?.shouldPreventNavigation()) {
+      guard.confirmNavigation(openClinicalHistory);
+      return;
+    }
+
+    openClinicalHistory();
+  };
+
+  const handleEditPatientAppointment = useCallback(
+    (appointment: FullCenterAppointment) => {
+
+      const client = appointmentPatientRef.current;
+
+      if (
+        !client ||
+        appointment.clientId !== client.id
+      ) {
+        return;
+      }
+
+      setSelectedPatientAppointment(null);
+
+      scheduleAppointmentTransition(() => {
+
+        setEditingPatientAppointment(appointment);
+
+      });
+
+    },
+    [scheduleAppointmentTransition]
+  );
+
+  const handlePatientAppointmentChanged = useCallback(
+    (flow: number) => {
+
+      if (appointmentFlowRef.current !== flow) {
+        return;
+      }
+
+      setAppointmentRevision(
+        (previous) => previous + 1
+      );
+
+      setPackagesRevision(
+        (previous) => previous + 1
+      );
+
+      returnToAppointmentPatient();
+
+    },
+    [returnToAppointmentPatient]
+  );
 
   const handleOpenAssignPackage = () => {
     if (
@@ -1857,16 +2298,19 @@ const handleRegenerateLinkingCode = (
 
                   </View>
 
-                  <View style={styles.sectionCard}>
-                    <Text style={styles.sectionTitle}>
-                      Próximas citas
-                    </Text>
-
-                    <Text style={styles.sectionDescription}>
-                      Próximamente: citas programadas
-                      e historial de sesiones.
-                    </Text>
-                  </View>
+                  <PatientAppointmentHistory
+                    key={selectedClient.id}
+                    clientId={selectedClient.id}
+                    revision={appointmentRevision}
+                    onAppointmentPress={
+                      handleOpenPatientAppointment
+                    }
+                    onCreateAppointment={
+                      selectedClient.status === 'active'
+                        ? handleCreatePatientAppointment
+                        : undefined
+                    }
+                  />
 
                   <View style={styles.sectionCard}>
                     <Text style={styles.sectionTitle}>
@@ -2025,6 +2469,73 @@ const handleRegenerateLinkingCode = (
           )}
         </ScrollView>
       </Modal>
+
+      {creatingPatientAppointment && (
+        <CreateAppointmentModal
+          key={creatingPatientAppointment.id}
+          initialPatient={creatingPatientAppointment}
+          initialDateISO={getCenterTodayISO()}
+          initialStartTime=""
+          onClose={returnToAppointmentPatient}
+          onCreated={(result) => {
+
+            const title =
+              result.totalCreated === 1
+                ? 'Cita creada'
+                : 'Citas creadas';
+
+            const message =
+              result.totalSkipped > 0
+                ? `${result.totalCreated} citas guardadas. ` +
+                  `${result.totalSkipped} fechas omitidas.`
+                : result.totalCreated === 1
+                  ? 'La cita se ha guardado correctamente.'
+                  : `Se han guardado ${result.totalCreated} citas.`;
+
+            returnToAppointmentPatient();
+
+            Alert.alert(title, message);
+
+          }}
+        />
+      )}
+
+      {selectedPatientAppointment && (
+        <AppointmentDetailModal
+          key={selectedPatientAppointment.id}
+          appointment={selectedPatientAppointment}
+          onClose={returnToAppointmentPatient}
+          onEdit={handleEditPatientAppointment}
+          onClinicalAction={handleClinicalAppointmentAction}
+          onChanged={(() => {
+            const flow = appointmentFlowRef.current;
+
+            return () =>
+              handlePatientAppointmentChanged(flow);
+          })()}
+        />
+      )}
+
+      {editingPatientAppointment && (
+        <EditAppointmentModal
+          key={editingPatientAppointment.id}
+          appointment={editingPatientAppointment}
+          onClose={returnToAppointmentPatient}
+          onConflict={returnToAppointmentPatient}
+          onUpdated={() => {
+
+            handlePatientAppointmentChanged(
+              appointmentFlowRef.current
+            );
+
+            Alert.alert(
+              'Cita actualizada',
+              'Los cambios se han guardado correctamente.'
+            );
+
+          }}
+        />
+      )}
 
       {assigningPackageClient && (
         <AssignPatientSessionPackageModal

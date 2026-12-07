@@ -101,10 +101,7 @@ export default function PatientClinicalEvolution({
       setEpisodesCount(episodes.length);
       setEntries(result);
     } catch (err) {
-      console.error(
-        'Error cargando evolución clínica:',
-        err
-      );
+      console.error('Error cargando evolución clínica:');
 
       setError(
         'No se ha podido cargar la evolución clínica del paciente.'
@@ -150,7 +147,7 @@ export default function PatientClinicalEvolution({
 
               await loadEvolution();
             } catch (err) {
-              console.error('Error eliminando sesión clínica:', err);
+              console.error('Error eliminando sesión clínica:');
               Alert.alert(
                 'Error',
                 'No se ha podido eliminar la sesión clínica.'

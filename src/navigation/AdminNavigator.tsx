@@ -1,3 +1,9 @@
+import type { NavigatorScreenParams } from '@react-navigation/native';
+
+import type {
+  AdminPatientsStackParamList,
+} from './AdminPatientsNavigator';
+
 import React from 'react';
 
 import { TabActions } from '@react-navigation/native';
@@ -22,10 +28,12 @@ import AdminMoreNavigator from './AdminMoreNavigator';
 import AdminPatientsNavigator from './AdminPatientsNavigator';
 import AdminServicesNavigator from './AdminServicesNavigator';
 
-type AdminTabParamList = {
+export type AdminTabParamList = {
   Inicio: undefined;
   Agenda: undefined;
-  Pacientes: undefined;
+  Pacientes:
+    | NavigatorScreenParams<AdminPatientsStackParamList>
+    | undefined;
   Servicios: undefined;
   Mas: undefined;
 };

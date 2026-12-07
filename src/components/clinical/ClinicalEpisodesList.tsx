@@ -39,7 +39,7 @@ export default function ClinicalEpisodesList({
 
       setEpisodes(result);
     } catch (err) {
-      console.error('Error cargando episodios clínicos:', err);
+      console.error('Error cargando episodios clínicos:');
       setError('No se han podido cargar los episodios clínicos.');
     } finally {
       setLoading(false);

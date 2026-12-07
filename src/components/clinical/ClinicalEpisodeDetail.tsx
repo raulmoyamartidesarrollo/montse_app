@@ -34,6 +34,14 @@ type EpisodeTab =
 interface Props {
   clientId: string;
   episodeId: string;
+
+  linkedAppointment?: {
+    id: string;
+    dateISO: string;
+  };
+
+  onLinkedSessionSaved?: () => void;
+
   onBack: () => void;
   onEdit: (episode: ClinicalEpisode) => void;
   onClose: (episode: ClinicalEpisode) => void;
@@ -82,6 +90,8 @@ function formatDate(value: string | null | undefined): string {
 export default function ClinicalEpisodeDetail({
   clientId,
   episodeId,
+  linkedAppointment,
+  onLinkedSessionSaved,
   onBack,
   onEdit,
   onClose,
@@ -101,7 +111,7 @@ export default function ClinicalEpisodeDetail({
 
   // Controla si se muestra el formulario de nueva sesión.
   const [showCreateSession, setShowCreateSession] =
-    useState(false);
+    useState(() => linkedAppointment !== undefined);
 
   const [editingSession, setEditingSession] =
     useState<ClinicalSession | null>(null);
@@ -122,7 +132,7 @@ export default function ClinicalEpisodeDetail({
 
       setEpisode(result);
     } catch (err) {
-      console.error('Error cargando episodio clínico:', err);
+      console.error('Error cargando episodio clínico.');
 
       setError('No se ha podido cargar el episodio clínico.');
     } finally {
@@ -190,12 +200,20 @@ export default function ClinicalEpisodeDetail({
 
     // Fuerza una nueva consulta de sesiones.
     setSessionsRefreshKey((previous) => previous + 1);
+
+    if (linkedAppointment) {
+      onLinkedSessionSaved?.();
+    }
   };
 
   // Cancelar el formulario.
   const handleCancelSession = () => {
     setShowCreateSession(false);
     setEditingSession(null);
+
+    if (linkedAppointment) {
+      onBack();
+    }
   };
 
   const handleEditSession = (session: ClinicalSession) => {
@@ -258,6 +276,32 @@ export default function ClinicalEpisodeDetail({
 
   const isOpen = episode.status === 'open';
 
+  if (
+    linkedAppointment &&
+    !isOpen
+  ) {
+    return (
+      <View style={styles.messageContainer}>
+        <Ionicons
+          name="lock-closed-outline"
+          size={32}
+          color={colors.textMuted}
+        />
+
+        <Text style={styles.message}>
+          Este episodio está cerrado y no permite
+          registrar nuevas sesiones.
+        </Text>
+
+        <Pressable onPress={handleBack}>
+          <Text style={styles.actionText}>
+            Seleccionar otro episodio
+          </Text>
+        </Pressable>
+      </View>
+    );
+  }
+
   // Pantalla de registro de una nueva sesión.
   if ((showCreateSession || editingSession) && isOpen) {
     return (
@@ -266,6 +310,11 @@ export default function ClinicalEpisodeDetail({
         clientId={clientId}
         episodeId={episodeId}
         session={editingSession ?? undefined}
+        linkedAppointment={
+          editingSession
+            ? undefined
+            : linkedAppointment
+        }
         onSaved={handleSessionSaved}
         onCancel={handleCancelSession}
       />

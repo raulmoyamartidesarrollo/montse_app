@@ -353,7 +353,7 @@ export default function BodyPainMap({
         'La valoración del dolor se ha registrado correctamente.'
       );
     } catch (error) {
-      console.error('Error al guardar valoración del dolor:', error);
+      console.error('Error al guardar valoración del dolor:');
 
       Alert.alert(
         'Error al guardar',

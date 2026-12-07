@@ -112,10 +112,7 @@ export default function CloseClinicalEpisodeForm({
         'El episodio clínico se ha cerrado correctamente.'
       );
     } catch (error) {
-      console.error(
-        'Error cerrando episodio clínico:',
-        error
-      );
+      console.error('Error cerrando episodio clínico:');
 
       Alert.alert(
         'Error',

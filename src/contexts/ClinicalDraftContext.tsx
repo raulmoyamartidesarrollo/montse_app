@@ -13,6 +13,7 @@ import { Alert } from 'react-native';
 export interface ClinicalDraftState {
   dirty: boolean;
   saving: boolean;
+  uncertain?: boolean;
 }
 
 interface ClinicalDraftContextValue {
@@ -56,7 +57,9 @@ export function ClinicalDraftProvider({
     );
 
     setHasUnsavedChanges(
-      drafts.some((draft) => draft.dirty)
+      drafts.some(
+        (draft) => draft.dirty || draft.uncertain === true
+      )
     );
 
     setIsSaving(
@@ -73,7 +76,8 @@ export function ClinicalDraftProvider({
 
       if (
         previous?.dirty === state.dirty &&
-        previous?.saving === state.saving
+        previous?.saving === state.saving &&
+        previous?.uncertain === state.uncertain
       ) {
         return;
       }
@@ -81,6 +85,7 @@ export function ClinicalDraftProvider({
       draftsRef.current.set(id, {
         dirty: state.dirty,
         saving: state.saving,
+        uncertain: state.uncertain === true,
       });
 
       refreshState();
@@ -115,6 +120,10 @@ export function ClinicalDraftProvider({
         (draft) => draft.dirty
       );
 
+      const uncertain = drafts.some(
+        (draft) => draft.uncertain === true
+      );
+
       if (saving) {
         alertOpenRef.current = true;
 
@@ -126,6 +135,44 @@ export function ClinicalDraftProvider({
               text: 'Aceptar',
               onPress: () => {
                 alertOpenRef.current = false;
+              },
+            },
+          ],
+          { cancelable: false }
+        );
+
+        return;
+      }
+
+      if (uncertain) {
+        alertOpenRef.current = true;
+
+        Alert.alert(
+          'Guardado pendiente de confirmar',
+          'Una sesión clínica podría estar registrada. Reintenta el guardado antes de continuar. Si sales, revisa el historial clínico antes de crear otra sesión.',
+          [
+            {
+              text: 'Continuar aquí',
+              style: 'cancel',
+              onPress: () => {
+                alertOpenRef.current = false;
+              },
+            },
+            {
+              text: 'Salir igualmente',
+              style: 'destructive',
+              onPress: () => {
+                alertOpenRef.current = false;
+
+                const currentlySaving = Array.from(
+                  draftsRef.current.values()
+                ).some((draft) => draft.saving);
+
+                if (currentlySaving) {
+                  return;
+                }
+
+                action();
               },
             },
           ],
