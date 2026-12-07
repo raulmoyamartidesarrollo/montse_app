@@ -147,6 +147,12 @@ function createFirestoreMock(options = {}) {
       filters: [],
       orders: [],
       projection: null,
+      maxDocuments: null,
+
+      limit(value) {
+        this.maxDocuments = value;
+        return this;
+      },
 
       where(field, operator, value) {
         this.filters.push([
@@ -234,6 +240,10 @@ function createFirestoreMock(options = {}) {
 
       return 0;
     });
+
+    if (query.maxDocuments !== null) {
+      docs = docs.slice(0, query.maxDocuments);
+    }
 
     if (query.projection !== null) {
       docs = docs.map((document) => {
@@ -332,12 +342,17 @@ function createFirestoreMock(options = {}) {
   };
 }
 
-async function readData(mock, query = QUERY) {
+async function readData(
+  mock,
+  query = QUERY,
+  options
+) {
   return readCenterAvailabilityData(
     mock.transaction,
     mock.centerRef,
     mock.centerSnapshot,
-    query
+    query,
+    options
   );
 }
 
@@ -1250,4 +1265,248 @@ test('Integra horario semanal, festivos, vacaciones y citas', async () => {
     .filter((slot) => slot.status === 'available');
 
   assert.equal(availableSlots.length, 17);
+});
+// ==================================================
+// LIMITES OPCIONALES DE LECTURA
+// ==================================================
+
+function createAvailabilityLimitDocuments(
+  count,
+  overrides = {}
+) {
+  return Array.from(
+    { length: count },
+    (_, index) =>
+      createSnapshot(
+        `limit-appointment-${index}`,
+        createAppointment(overrides)
+      )
+  );
+}
+
+test('Sin opciones conserva consulta sin limite', async () => {
+  const mock = createFirestoreMock({
+    collections: {
+      appointments:
+        createAvailabilityLimitDocuments(2001),
+    },
+  });
+
+  const result = await readData(mock);
+
+  assert.equal(result.appointments.length, 2001);
+
+  const query = mock.queries.find(
+    (item) => item.name === 'appointments'
+  );
+
+  assert.equal(query.maxDocuments, null);
+});
+
+test('Aplica limite mas un documento de comprobacion', async () => {
+  const mock = createFirestoreMock();
+
+  await readData(mock, QUERY, {
+    maxAppointmentDocuments: 2000,
+  });
+
+  const query = mock.queries.find(
+    (item) => item.name === 'appointments'
+  );
+
+  assert.equal(query.maxDocuments, 2001);
+});
+
+test('El limite no modifica consultas de horarios ni vacaciones', async () => {
+  const mock = createFirestoreMock();
+
+  await readData(mock, QUERY, {
+    maxAppointmentDocuments: 2000,
+  });
+
+  for (const name of [
+    'specialSchedules',
+    'vacations',
+  ]) {
+    const query = mock.queries.find(
+      (item) => item.name === name
+    );
+
+    assert.equal(query.maxDocuments, null);
+  }
+});
+
+test('Permite exactamente dos mil documentos', async () => {
+  const mock = createFirestoreMock({
+    collections: {
+      appointments:
+        createAvailabilityLimitDocuments(2000),
+    },
+  });
+
+  const result = await readData(mock, QUERY, {
+    maxAppointmentDocuments: 2000,
+  });
+
+  assert.equal(result.appointments.length, 2000);
+});
+
+test('Rechaza dos mil un documentos sin resultados parciales', async () => {
+  const mock = createFirestoreMock({
+    collections: {
+      appointments:
+        createAvailabilityLimitDocuments(2001),
+    },
+  });
+
+  await assert.rejects(
+    () => readData(mock, QUERY, {
+      maxAppointmentDocuments: 2000,
+    }),
+    { code: 'resource-exhausted' }
+  );
+});
+
+test('Rechaza volumen superior al limite de lectura', async () => {
+  const mock = createFirestoreMock({
+    collections: {
+      appointments:
+        createAvailabilityLimitDocuments(3000),
+    },
+  });
+
+  await assert.rejects(
+    () => readData(mock, QUERY, {
+      maxAppointmentDocuments: 2000,
+    }),
+    { code: 'resource-exhausted' }
+  );
+
+  const query = mock.queries.find(
+    (item) => item.name === 'appointments'
+  );
+
+  assert.equal(query.maxDocuments, 2001);
+});
+
+test('Las citas canceladas cuentan para el limite de lectura', async () => {
+  const mock = createFirestoreMock({
+    collections: {
+      appointments:
+        createAvailabilityLimitDocuments(
+          2001,
+          { status: 'cancelled' }
+        ),
+    },
+  });
+
+  await assert.rejects(
+    () => readData(mock, QUERY, {
+      maxAppointmentDocuments: 2000,
+    }),
+    { code: 'resource-exhausted' }
+  );
+});
+
+test('Las citas eliminadas cuentan para el limite de lectura', async () => {
+  const mock = createFirestoreMock({
+    collections: {
+      appointments:
+        createAvailabilityLimitDocuments(
+          2001,
+          { deleted: true }
+        ),
+    },
+  });
+
+  await assert.rejects(
+    () => readData(mock, QUERY, {
+      maxAppointmentDocuments: 2000,
+    }),
+    { code: 'resource-exhausted' }
+  );
+});
+
+test('Permite configurar un limite de un documento', async () => {
+  const mock = createFirestoreMock({
+    collections: {
+      appointments:
+        createAvailabilityLimitDocuments(1),
+    },
+  });
+
+  const result = await readData(mock, QUERY, {
+    maxAppointmentDocuments: 1,
+  });
+
+  assert.equal(result.appointments.length, 1);
+
+  const query = mock.queries.find(
+    (item) => item.name === 'appointments'
+  );
+
+  assert.equal(query.maxDocuments, 2);
+});
+
+test('Rechaza superar un limite personalizado', async () => {
+  const mock = createFirestoreMock({
+    collections: {
+      appointments:
+        createAvailabilityLimitDocuments(2),
+    },
+  });
+
+  await assert.rejects(
+    () => readData(mock, QUERY, {
+      maxAppointmentDocuments: 1,
+    }),
+    { code: 'resource-exhausted' }
+  );
+});
+
+const invalidAvailabilityLimits = [
+  ['cero', 0],
+  ['negativo', -1],
+  ['decimal', 1.5],
+  ['NaN', NaN],
+  ['infinito', Infinity],
+  ['infinito negativo', -Infinity],
+  ['entero maximo', Number.MAX_SAFE_INTEGER],
+  ['entero inseguro', Number.MAX_SAFE_INTEGER + 1],
+  ['texto', '2000'],
+  ['null', null],
+  ['booleano', true],
+  ['objeto', {}],
+  ['array', []],
+];
+
+for (const [label, value] of invalidAvailabilityLimits) {
+  test(`Rechaza limite invalido: ${label}`, async () => {
+    const mock = createFirestoreMock();
+
+    await assert.rejects(
+      () => readData(mock, QUERY, {
+        maxAppointmentDocuments: value,
+      }),
+      { code: 'invalid-argument' }
+    );
+
+    assert.equal(mock.reads.length, 0);
+    assert.equal(mock.queries.length, 0);
+  });
+}
+
+test('Limite undefined conserva comportamiento original', async () => {
+  const mock = createFirestoreMock({
+    collections: {
+      appointments:
+        createAvailabilityLimitDocuments(2001),
+    },
+  });
+
+  const result = await readData(mock, QUERY, {
+    maxAppointmentDocuments: undefined,
+  });
+
+  assert.equal(result.appointments.length, 2001);
 });

@@ -1,5 +1,6 @@
 import React, {
   useCallback,
+  useEffect,
   useMemo,
   useState,
 } from 'react';
@@ -21,7 +22,9 @@ import { Ionicons } from '@expo/vector-icons';
 
 import {
   useFocusEffect,
+  useIsFocused,
   useNavigation,
+  useRoute,
 } from '@react-navigation/native';
 
 import type {
@@ -29,6 +32,11 @@ import type {
 } from '@react-navigation/bottom-tabs';
 
 import type {
+  RouteProp,
+} from '@react-navigation/native';
+
+import type {
+  AdminAgendaAction,
   AdminTabParamList,
 } from '../../navigation/AdminNavigator';
 
@@ -69,6 +77,7 @@ import {
 
 import {
   getCenterTodayISO,
+  isValidDateISO,
   addDaysToDateISO,
   addMonthsToDateISO,
   getMonthStartISO,
@@ -212,6 +221,15 @@ export default function AdminAgendaScreen() {
   const navigation = useNavigation<
     BottomTabNavigationProp<AdminTabParamList, 'Agenda'>
   >();
+
+  const route = useRoute<
+    RouteProp<AdminTabParamList, 'Agenda'>
+  >();
+
+  const isFocused = useIsFocused();
+
+  const [pendingHomeAction, setPendingHomeAction] =
+    useState<AdminAgendaAction | null>(null);
 
   const [viewMode, setViewMode] =
     useState<AgendaViewMode>('day');
@@ -359,6 +377,54 @@ export default function AdminAgendaScreen() {
     ),
     [selectedDateISO, viewMode, range]
   );
+
+  // ==================================================
+  // ACCESOS DIRECTOS DESDE INICIO
+  // ==================================================
+
+  useEffect(() => {
+
+    const action = route.params?.action;
+
+    if (!isFocused || !action) {
+      return;
+    }
+
+    // Consumir el parametro para evitar reaperturas.
+    navigation.setParams({
+      action: undefined,
+    });
+
+    setPendingHomeAction(null);
+
+    if (!isValidDateISO(action.dateISO)) {
+      return;
+    }
+
+    setSelectedAppointment(null);
+    setEditingAppointment(null);
+    setNewAppointment(null);
+
+    setData(null);
+    setLoading(true);
+    setError(null);
+
+    setSelectedDateISO(action.dateISO);
+    setViewMode('day');
+
+    if (action.type !== 'day') {
+      setPendingHomeAction(action);
+    }
+
+    setRefreshVersion(
+      (previous) => previous + 1
+    );
+
+  }, [
+    isFocused,
+    navigation,
+    route.params?.action,
+  ]);
 
   // ==================================================
   // RECUPERAR DATOS DE FIREBASE
@@ -510,6 +576,105 @@ export default function AdminAgendaScreen() {
 
     [selectedDay, currentData]
   );
+
+  // ==================================================
+  // RESOLVER ACCION DE INICIO
+  // ==================================================
+
+  useEffect(() => {
+
+    if (!isFocused) {
+      setPendingHomeAction(null);
+      return;
+    }
+
+    if (
+      !pendingHomeAction ||
+      loading ||
+      refreshing ||
+      AppState.currentState !== 'active'
+    ) {
+      return;
+    }
+
+    if (error) {
+      setPendingHomeAction(null);
+      return;
+    }
+
+    if (
+      !currentData ||
+      viewMode !== 'day' ||
+      selectedDateISO !== pendingHomeAction.dateISO
+    ) {
+      return;
+    }
+
+    const action = pendingHomeAction;
+
+    // Ejecutar una sola vez.
+    setPendingHomeAction(null);
+
+    if (action.type === 'appointment') {
+
+      const appointment =
+        currentData.appointments.find(
+          (item): item is FullCenterAppointment =>
+            item.visibility === 'full' &&
+            item.id === action.appointmentId &&
+            item.dateISO === action.dateISO &&
+            item.deleted === false
+        );
+
+      if (!appointment) {
+        Alert.alert(
+          'Cita no disponible',
+          'La cita ya no está disponible en esta fecha.'
+        );
+
+        return;
+      }
+
+      setSelectedAppointment(appointment);
+      return;
+    }
+
+    if (action.type === 'create') {
+
+      const day = currentData.days.find(
+        (item) => item.dateISO === action.dateISO
+      );
+
+      const slot = day?.slots.find(
+        (item) => item.status === 'available'
+      );
+
+      if (!slot) {
+
+        Alert.alert(
+          'Sin horarios disponibles',
+          'Selecciona otro día en la agenda para crear una cita.'
+        );
+
+        return;
+      }
+
+      setNewAppointment({
+        dateISO: action.dateISO,
+        startTime: slot.startTime,
+      });
+    }
+
+  }, [
+    isFocused,
+    pendingHomeAction,
+    loading,
+    refreshing,
+    error,
+    currentData,
+    viewMode,
+    selectedDateISO,
+  ]);
 
   // ==================================================
   // NAVEGACIÓN DE FECHAS

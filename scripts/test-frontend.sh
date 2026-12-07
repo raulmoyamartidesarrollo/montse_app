@@ -30,11 +30,14 @@ echo "===== COMPILAR UTILIDADES FRONTEND ====="
   src/utils/centerVacationDates.ts \
   src/utils/centerVacationValidation.ts \
   src/utils/appointmentCalendarAvailability.ts \
-  src/types/centerAppointments.ts
+  src/types/centerAppointments.ts \
+  src/types/adminHome.ts \
+  src/utils/adminHomeValidation.ts
 
 export VACATION_TEST_BUILD_DIR="$BUILD_DIR"
 
 export APPOINTMENT_CALENDAR_TEST_BUILD_DIR="$BUILD_DIR"
+export ADMIN_HOME_TEST_BUILD_DIR="$BUILD_DIR"
 
 echo ""
 echo "===== EJECUTAR TESTS FRONTEND ====="
