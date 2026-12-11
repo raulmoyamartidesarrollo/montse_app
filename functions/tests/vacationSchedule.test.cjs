@@ -372,6 +372,7 @@ test("36 - Actualización válida", () => {
   const value = {
     ...INPUT,
     vacationId: ID,
+    expectedVersion: "1760000000:123456789",
   };
 
   assert.deepEqual(
@@ -391,6 +392,7 @@ test("38 - Actualización con identificador incorrecto", () => {
     validateVacationUpdateInput({
       ...INPUT,
       vacationId: "incorrecto",
+      expectedVersion: "1760000000:123456789",
     })
   );
 });
@@ -400,6 +402,7 @@ test("39 - Actualización con fechas invertidas", () => {
     validateVacationUpdateInput({
       ...INPUT,
       vacationId: ID,
+      expectedVersion: "1760000000:123456789",
       startDateISO: "2027-08-25",
     })
   );
@@ -417,6 +420,7 @@ test("40 - Manipulación de auditoría en edición", () => {
       validateVacationUpdateInput({
         ...INPUT,
         vacationId: ID,
+        expectedVersion: "1760000000:123456789",
         [field]: "manipulado",
       })
     );

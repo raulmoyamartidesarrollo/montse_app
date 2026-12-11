@@ -1,3 +1,7 @@
+import {
+  validateExpectedScheduleVersion,
+} from "./scheduleDocumentVersion";
+
 import { HttpsError } from "firebase-functions/v2/https";
 
 import {
@@ -35,6 +39,7 @@ export interface VacationInput
 export interface VacationUpdateInput
   extends VacationInput {
   vacationId: string;
+  expectedVersion: string;
 }
 
 export interface VacationIdInput {
@@ -268,6 +273,7 @@ export function validateVacationUpdateInput(
       "startDateISO",
       "endDateISO",
       "reason",
+      "expectedVersion",
     ],
     [],
     "Actualizar vacaciones"
@@ -288,6 +294,10 @@ export function validateVacationUpdateInput(
   return {
     vacationId,
     ...vacation,
+    expectedVersion:
+      validateExpectedScheduleVersion(
+        value.expectedVersion
+      ),
   };
 }
 

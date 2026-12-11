@@ -1,3 +1,16 @@
+import {
+  useAvailabilityAutoRefresh,
+} from '../../hooks/useAvailabilityAutoRefresh';
+
+import useSchedulePermissionRefresh
+  from '../../hooks/useSchedulePermissionRefresh';
+
+import {
+  getCenterVacationById,
+} from '../../services/centerVacations';
+
+import { auth } from '../../lib/firebase';
+
 import React, {
   useEffect,
   useMemo,
@@ -127,6 +140,9 @@ function getSaveErrorMessage(error: unknown): string {
     case 'functions/already-exists':
       return 'El periodo seleccionado coincide con otras vacaciones del centro.';
 
+    case 'functions/aborted':
+      return 'Este registro ha cambiado desde otro dispositivo. Vuelve al listado y abre el registro actualizado antes de guardar.';
+
     case 'functions/not-found':
       return 'Este periodo de vacaciones ya no existe.';
 
@@ -171,7 +187,7 @@ export default function CenterVacationFormScreen({
       ? selectedDateISO
       : todayISO;
 
-  const [original] =
+  const [original, setOriginal] =
     useState<CreateCenterVacationInput>(() =>
       existingVacation
         ? cloneVacationDraft(existingVacation)
@@ -198,6 +214,26 @@ export default function CenterVacationFormScreen({
   const [saveError, setSaveError] =
     useState<string | null>(null);
 
+  const originalVersionRef =
+    useRef(existingVacation?.version ?? null);
+
+  const [versionConflict, setVersionConflict] =
+    useState<string | null>(null);
+
+  const versionConflictRef = useRef(false);
+
+  const [checkingRemote, setCheckingRemote] =
+    useState(isEditing);
+
+  const checkingRemoteRef = useRef(false);
+
+  const [remoteVerified, setRemoteVerified] =
+    useState(!isEditing);
+
+  const remoteVerifiedRef = useRef(!isEditing);
+
+  const remoteRequestIdRef = useRef(0);
+
   const savingRef = useRef(false);
   const savedRef = useRef(false);
   const mountedRef = useRef(false);
@@ -218,6 +254,192 @@ export default function CenterVacationFormScreen({
   // VALIDACIÓN
   // ==================================================
 
+  function invalidateRemote() {
+    remoteRequestIdRef.current += 1;
+
+    checkingRemoteRef.current = false;
+
+    if (isEditing) {
+      remoteVerifiedRef.current = false;
+
+      setRemoteVerified(false);
+      setCheckingRemote(true);
+    }
+  }
+
+  function clearPrivateVacation() {
+    const empty =
+      createEmptyVacation(initialDateISO);
+
+    setOriginal(empty);
+    setDraft(cloneVacationDraft(empty));
+
+    setMonthISO(
+      getMonthStartISO(empty.startDateISO)
+    );
+
+    setSelectionAnchor(null);
+
+    originalVersionRef.current = null;
+  }
+
+  async function refreshRemoteVacation() {
+    if (
+      !existingVacation ||
+      !mountedRef.current ||
+      !navigation.isFocused() ||
+      savingRef.current ||
+      savedRef.current ||
+      checkingRemoteRef.current
+    ) {
+      return;
+    }
+
+    const requestId =
+      ++remoteRequestIdRef.current;
+
+    const requestUid = auth.currentUser?.uid;
+
+    checkingRemoteRef.current = true;
+    remoteVerifiedRef.current = false;
+
+    setCheckingRemote(true);
+    setRemoteVerified(false);
+
+    try {
+      const result =
+        await getCenterVacationById(
+          existingVacation.id
+        );
+
+      if (
+        !mountedRef.current ||
+        !navigation.isFocused() ||
+        auth.currentUser?.uid !== requestUid ||
+        requestId !== remoteRequestIdRef.current
+      ) {
+        return;
+      }
+
+      if (
+        !result.permissions.canWriteSchedules ||
+        !result.permissions.canReadPrivateReasons
+      ) {
+        clearPrivateVacation();
+
+        versionConflictRef.current = true;
+
+        setVersionConflict(
+          'No tienes permisos para modificar estas vacaciones.'
+        );
+
+        return;
+      }
+
+      const remote = result.vacation;
+
+      if (!remote) {
+        versionConflictRef.current = true;
+
+        setVersionConflict(
+          'Estas vacaciones han sido eliminadas. Vuelve al listado.'
+        );
+
+        return;
+      }
+
+      if (
+        remote.version !== originalVersionRef.current
+      ) {
+        if (hasVacationDraftChanges(original, draft)) {
+          versionConflictRef.current = true;
+
+          setVersionConflict(
+            'Estas vacaciones han cambiado desde otro dispositivo. Se han conservado tus cambios. Vuelve a abrir el registro antes de guardar.'
+          );
+
+          return;
+        }
+
+        const next = cloneVacationDraft(remote);
+
+        setOriginal(next);
+        setDraft(cloneVacationDraft(next));
+
+        setMonthISO(
+          getMonthStartISO(next.startDateISO)
+        );
+
+        setSelectionAnchor(null);
+
+        originalVersionRef.current =
+          remote.version;
+      }
+
+      versionConflictRef.current = false;
+
+      setVersionConflict(null);
+
+      remoteVerifiedRef.current = true;
+
+      setRemoteVerified(true);
+
+    } catch (error) {
+      if (
+        !mountedRef.current ||
+        requestId !== remoteRequestIdRef.current
+      ) {
+        return;
+      }
+
+      const code =
+        typeof error === 'object' &&
+        error !== null &&
+        'code' in error
+          ? String(error.code)
+          : '';
+
+      if (
+        code === 'functions/permission-denied' ||
+        code === 'functions/unauthenticated' ||
+        auth.currentUser?.uid !== requestUid
+      ) {
+        clearPrivateVacation();
+      }
+
+      versionConflictRef.current = true;
+
+      setVersionConflict(
+        'No se han podido verificar las vacaciones. Comprueba tu conexión y vuelve a intentarlo.'
+      );
+
+    } finally {
+      if (
+        mountedRef.current &&
+        requestId === remoteRequestIdRef.current
+      ) {
+        checkingRemoteRef.current = false;
+
+        setCheckingRemote(false);
+      }
+    }
+  }
+
+  useAvailabilityAutoRefresh({
+    isBusy: () =>
+      savingRef.current ||
+      checkingRemoteRef.current ||
+      discarding,
+
+    onRefresh: refreshRemoteVacation,
+  });
+
+  useSchedulePermissionRefresh({
+    onRefresh: refreshRemoteVacation,
+    onInvalidate: invalidateRemote,
+    enabled: isEditing && !saving && !discarding,
+  });
+
   const validation = useMemo(
     () => validateVacationDraft(draft),
     [draft]
@@ -228,6 +450,11 @@ export default function CenterVacationFormScreen({
     hasVacationDraftChanges(original, draft);
 
   const disabled =
+    (isEditing && (
+      checkingRemote ||
+      !remoteVerified ||
+      Boolean(versionConflict)
+    )) ||
     saving ||
     discarding ||
     savedRef.current;
@@ -350,6 +577,10 @@ export default function CenterVacationFormScreen({
 
     return (
       !disabled &&
+      (!isEditing || (
+        remoteVerifiedRef.current &&
+        !versionConflictRef.current
+      )) &&
       currentPermissions.canSave &&
       !savingRef.current &&
       !savedRef.current &&
@@ -547,6 +778,13 @@ export default function CenterVacationFormScreen({
   async function handleSave() {
     if (
       !canSave ||
+      (
+        isEditing &&
+        (
+          !remoteVerifiedRef.current ||
+          versionConflictRef.current
+        )
+      ) ||
       !canInteract()
     ) {
       return;
@@ -589,9 +827,16 @@ export default function CenterVacationFormScreen({
 
     try {
       if (existingVacation) {
+        if (!originalVersionRef.current) {
+          throw new Error(
+            'No se ha podido verificar la versión de las vacaciones.'
+          );
+        }
+
         await updateCenterVacation({
           vacationId: existingVacation.id,
           ...payload,
+          expectedVersion: originalVersionRef.current,
         });
       } else {
         await createCenterVacation(payload);
@@ -884,7 +1129,7 @@ export default function CenterVacationFormScreen({
           },
         ]}>
 
-          {!!saveError && (
+          {!!(versionConflict || saveError) && (
             <View
               style={styles.errorCard}
               accessibilityLiveRegion="polite"
@@ -896,9 +1141,25 @@ export default function CenterVacationFormScreen({
               />
 
               <Text style={styles.errorText}>
-                {saveError}
+                {versionConflict || saveError}
               </Text>
             </View>
+          )}
+
+          {isEditing &&
+            !remoteVerified &&
+            !checkingRemote &&
+            !saving &&
+            !discarding && (
+              <Pressable
+                style={styles.saveButton}
+                onPress={() => void refreshRemoteVacation()}
+                accessibilityRole="button"
+              >
+                <Text style={styles.saveButtonText}>
+                  Comprobar cambios
+                </Text>
+              </Pressable>
           )}
 
           {permissions.canSave && (

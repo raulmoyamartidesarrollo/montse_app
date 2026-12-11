@@ -1,7 +1,21 @@
+import {
+  subscribeCenterClock,
+  readCenterClock,
+} from '../../services/centerClock';
+
+import {
+  hasCenterSlotPassed,
+} from '../../utils/centerClock';
+
+import {
+  subscribeAvailabilityChanges,
+} from '../../services/availabilitySynchronization';
+
 import React, {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 
@@ -71,9 +85,28 @@ import AppointmentDetailModal from '../../components/admin/agenda/AppointmentDet
 import EditAppointmentModal from '../../components/admin/agenda/EditAppointmentModal';
 
 import {
-  getCenterAppointments,
-  getCenterAvailability,
-} from '../../services/centerAppointments';
+  loadAdminAgenda,
+} from '../../services/adminAgenda';
+
+import {
+  auth,
+} from '../../lib/firebase';
+
+import {
+  onAuthStateChanged,
+} from 'firebase/auth';
+
+import {
+  getAdminAgendaCache,
+  setAdminAgendaCache,
+  clearAdminAgendaCache,
+  invalidateAdminAgendaCache,
+  getAdminAgendaCacheGeneration,
+} from '../../utils/adminAgendaCache';
+
+import {
+  clearAdminHomeCache,
+} from '../../utils/adminHomeCache';
 
 import {
   getCenterTodayISO,
@@ -106,6 +139,8 @@ import type {
 // ==================================================
 
 type AgendaData = {
+  uid: string;
+  loadedDateISO: string;
   fromDateISO: string;
   toDateISO: string;
   days: AvailabilityDay[];
@@ -240,6 +275,9 @@ export default function AdminAgendaScreen() {
   const [todayISO, setTodayISO] =
     useState(getCenterTodayISO);
 
+  const [clock, setClock] =
+    useState(readCenterClock);
+
   const [data, setData] =
     useState<AgendaData | null>(null);
 
@@ -249,11 +287,22 @@ export default function AdminAgendaScreen() {
   const [refreshing, setRefreshing] =
     useState(false);
 
+  const [revalidating, setRevalidating] =
+    useState(false);
+
+  const preserveDataRef = useRef(false);
+
   const [error, setError] =
     useState<string | null>(null);
 
   const [refreshVersion, setRefreshVersion] =
     useState(0);
+
+  const forceRefreshRef = useRef(false);
+
+  const lastUidRef = useRef(
+    auth.currentUser?.uid ?? null
+  );
 
   const [selectedAppointment, setSelectedAppointment] =
     useState<FullCenterAppointment | null>(null);
@@ -335,10 +384,16 @@ export default function AdminAgendaScreen() {
 
   const handleAppointmentChanged = useCallback(() => {
 
+    invalidateAdminAgendaCache();
+    clearAdminHomeCache();
+
+    forceRefreshRef.current = true;
+    preserveDataRef.current = true;
+
     setSelectedAppointment(null);
     setEditingAppointment(null);
-    setData(null);
-    setLoading(true);
+
+    setRevalidating(true);
     setError(null);
 
     setRefreshVersion(
@@ -409,6 +464,9 @@ export default function AdminAgendaScreen() {
     setLoading(true);
     setError(null);
 
+    forceRefreshRef.current =
+      action.type !== 'day';
+
     setSelectedDateISO(action.dateISO);
     setViewMode('day');
 
@@ -435,54 +493,193 @@ export default function AdminAgendaScreen() {
 
       let active = true;
       let requestId = 0;
+      let pending = false;
+      let reloadRequested = false;
 
-      const load = async () => {
+      const canApplyResult = (
+        id: number,
+        uid: string
+      ): boolean => (
+        active &&
+        id === requestId &&
+        auth.currentUser?.uid === uid &&
+        AppState.currentState === 'active'
+      );
+
+      const load = async (
+        force = false
+      ) => {
+
+        const uid = auth.currentUser?.uid;
+
+        if (
+          !active ||
+          !uid ||
+          pending ||
+          AppState.currentState !== 'active'
+        ) {
+          return;
+        }
+
+        pending = true;
+
+        const preserveData =
+          preserveDataRef.current;
+
+        preserveDataRef.current = false;
 
         const currentRequestId =
           ++requestId;
 
-        setTodayISO(getCenterTodayISO());
-        setLoading(true);
+        const currentDateISO =
+          getCenterTodayISO();
+
+        const generation =
+          getAdminAgendaCacheGeneration();
+
+        setTodayISO(currentDateISO);
         setError(null);
-        setData(null);
+
+        const cached =
+          getAdminAgendaCache(
+            uid,
+            currentDateISO,
+            range
+          );
+
+        if (cached) {
+
+          setData({
+            uid,
+            loadedDateISO: currentDateISO,
+
+            ...range,
+
+            days:
+              cached.response.availability.days,
+
+            appointments:
+              cached.response.appointments.appointments,
+          });
+
+          setLoading(false);
+
+          if (!force && !cached.stale) {
+
+            pending = false;
+            setRefreshing(false);
+            setRevalidating(false);
+
+            return;
+          }
+
+        } else if (preserveData) {
+
+          setLoading(false);
+
+        } else {
+
+          setData(null);
+          setLoading(true);
+        }
+
+        setRevalidating(true);
 
         try {
 
-          const [
-            appointmentsResponse,
-            availabilityResponse,
-          ] = await Promise.all([
-            getCenterAppointments(range),
-            getCenterAvailability(range),
-          ]);
+          const response =
+            await loadAdminAgenda(range);
 
           if (
-            !active ||
-            currentRequestId !== requestId
+            !canApplyResult(
+              currentRequestId,
+              uid
+            )
           ) {
             return;
           }
 
-          setData({
-            fromDateISO: range.fromDateISO,
-            toDateISO: range.toDateISO,
+          if (
+            currentDateISO !== getCenterTodayISO() ||
+            generation !== getAdminAgendaCacheGeneration()
+          ) {
 
-            days: availabilityResponse.days,
+            preserveDataRef.current = true;
+
+            reloadRequested = true;
+
+            return;
+          }
+
+          const stored = setAdminAgendaCache(
+            uid,
+            currentDateISO,
+            response,
+            generation
+          );
+
+          if (!stored) {
+            throw new Error(
+              'No se ha podido validar el periodo de agenda.'
+            );
+          }
+
+          setData({
+            uid,
+            loadedDateISO: currentDateISO,
+
+            ...range,
+
+            days:
+              response.availability.days,
 
             appointments:
-              appointmentsResponse.appointments,
+              response.appointments.appointments,
           });
 
         } catch (loadError) {
 
           if (
-            !active ||
-            currentRequestId !== requestId
+            !canApplyResult(
+              currentRequestId,
+              uid
+            )
           ) {
             return;
           }
 
-          setData(null);
+          const code =
+            (loadError as { code?: string } | null)?.code;
+
+          if (
+            code === 'functions/permission-denied' ||
+            code === 'functions/unauthenticated'
+          ) {
+
+            reloadRequested = false;
+
+            clearAdminAgendaCache();
+            clearAdminHomeCache();
+
+            setData(null);
+            setSelectedAppointment(null);
+            setEditingAppointment(null);
+            setNewAppointment(null);
+
+          } else if (
+            generation !== getAdminAgendaCacheGeneration() ||
+            currentDateISO !== getCenterTodayISO()
+          ) {
+
+            // La respuesta pertenece a una revision
+            // anterior. No mostrar un error de conexion.
+
+            preserveDataRef.current = true;
+
+            reloadRequested = true;
+
+            return;
+          }
 
           setError(
             loadError instanceof Error
@@ -492,21 +689,146 @@ export default function AdminAgendaScreen() {
 
         } finally {
 
-          if (
-            active &&
-            currentRequestId === requestId
-          ) {
-            setLoading(false);
-            setRefreshing(false);
+          if (currentRequestId === requestId) {
+
+            pending = false;
+
+            if (
+              canApplyResult(
+                currentRequestId,
+                uid
+              )
+            ) {
+              if (reloadRequested) {
+
+                reloadRequested = false;
+
+                preserveDataRef.current = true;
+
+                void load(true);
+
+              } else {
+
+                setLoading(false);
+                setRefreshing(false);
+                setRevalidating(false);
+              }
+            }
           }
         }
       };
 
+      // Suscripcion interna al listener global.
+      const unsubscribeAvailability =
+        subscribeAvailabilityChanges((change) => {
+
+          if (
+            !active ||
+            change.uid !== auth.currentUser?.uid ||
+            AppState.currentState !== 'active'
+          ) {
+            return;
+          }
+
+          preserveDataRef.current = true;
+
+          setRevalidating(true);
+
+          if (pending) {
+
+            reloadRequested = true;
+
+            return;
+          }
+
+          void load(true);
+        });
+
+      setClock(readCenterClock());
+
+      const unsubscribeClock =
+        subscribeCenterClock((change) => {
+
+          if (
+            !active ||
+            !auth.currentUser?.uid ||
+            AppState.currentState !== 'active'
+          ) {
+            return;
+          }
+
+          setClock(change.current);
+
+          if (!change.dayChanged) {
+            return;
+          }
+
+          clearAdminAgendaCache();
+
+          setTodayISO(change.current.dateISO);
+
+          setSelectedDateISO((previous) =>
+            previous === change.previous.dateISO
+              ? change.current.dateISO
+              : previous
+          );
+
+          forceRefreshRef.current = true;
+
+          setRefreshVersion(
+            (previous) => previous + 1
+          );
+        });
+
+      const unsubscribeAuth =
+        onAuthStateChanged(auth, (user) => {
+
+          if (!active) {
+            return;
+          }
+
+          const nextUid =
+            user?.uid ?? null;
+
+          if (nextUid === lastUidRef.current) {
+            return;
+          }
+
+          lastUidRef.current = nextUid;
+
+          requestId += 1;
+          pending = false;
+          reloadRequested = false;
+
+          clearAdminAgendaCache();
+          clearAdminHomeCache();
+
+          preserveDataRef.current = false;
+
+          setData(null);
+          setError(null);
+          setLoading(true);
+          setRefreshing(false);
+          setRevalidating(false);
+
+          setSelectedAppointment(null);
+          setEditingAppointment(null);
+          setNewAppointment(null);
+          setPendingHomeAction(null);
+
+          if (nextUid) {
+            void load(true);
+          }
+        });
+
       if (AppState.currentState === 'active') {
-        void load();
-      } else {
-        setData(null);
-        setLoading(true);
+
+        const force =
+          forceRefreshRef.current;
+
+        forceRefreshRef.current = false;
+
+        void load(force);
       }
 
       const subscription =
@@ -515,27 +837,41 @@ export default function AdminAgendaScreen() {
           (state) => {
 
             if (state === 'active') {
-              void load();
+
+              setClock(readCenterClock());
+
+              preserveDataRef.current = true;
+
+              void load(true);
+
               return;
             }
 
             requestId += 1;
+            pending = false;
+            reloadRequested = false;
 
-            setData(null);
-            setLoading(true);
+            preserveDataRef.current = true;
+
             setRefreshing(false);
+            setRevalidating(false);
           }
         );
 
       return () => {
+
         active = false;
         requestId += 1;
 
         subscription.remove();
+        unsubscribeAuth();
+        unsubscribeAvailability();
+        unsubscribeClock();
+
+        reloadRequested = false;
 
         setSelectedAppointment(null);
         setEditingAppointment(null);
-        setData(null);
       };
 
     }, [
@@ -548,12 +884,51 @@ export default function AdminAgendaScreen() {
   // DATOS DEL PERIODO ACTUAL
   // ==================================================
 
-  const currentData =
-    data &&
-    data.fromDateISO === range.fromDateISO &&
-    data.toDateISO === range.toDateISO
-      ? data
-      : null;
+  const currentData = useMemo<AgendaData | null>(() => {
+
+    if (
+      !data ||
+      data.uid !== auth.currentUser?.uid ||
+      data.loadedDateISO !== clock.dateISO ||
+      data.fromDateISO !== range.fromDateISO ||
+      data.toDateISO !== range.toDateISO
+    ) {
+      return null;
+    }
+
+    return {
+      ...data,
+
+      days: data.days.map((day) => ({
+        ...day,
+
+        slots: day.slots.map((slot) => {
+
+          if (
+            slot.status === 'available' &&
+            hasCenterSlotPassed(
+              day.dateISO,
+              slot.startTime,
+              clock
+            )
+          ) {
+            return {
+              ...slot,
+              status: 'past' as const,
+            };
+          }
+
+          return slot;
+        }),
+      })),
+    };
+
+  }, [
+    data,
+    clock,
+    range.fromDateISO,
+    range.toDateISO,
+  ]);
 
   const selectedDay = useMemo(
     () =>
@@ -592,6 +967,7 @@ export default function AdminAgendaScreen() {
       !pendingHomeAction ||
       loading ||
       refreshing ||
+      revalidating ||
       AppState.currentState !== 'active'
     ) {
       return;
@@ -670,6 +1046,7 @@ export default function AdminAgendaScreen() {
     pendingHomeAction,
     loading,
     refreshing,
+    revalidating,
     error,
     currentData,
     viewMode,
@@ -684,8 +1061,6 @@ export default function AdminAgendaScreen() {
     direction: -1 | 1
   ) => {
 
-    setData(null);
-    setLoading(true);
     setError(null);
 
     setSelectedDateISO((previous) => {
@@ -725,8 +1100,6 @@ export default function AdminAgendaScreen() {
       dateISO.slice(0, 7) !==
       selectedDateISO.slice(0, 7)
     ) {
-      setData(null);
-      setLoading(true);
       setError(null);
     }
 
@@ -754,6 +1127,8 @@ export default function AdminAgendaScreen() {
   };
 
   const refreshAgenda = () => {
+
+    forceRefreshRef.current = true;
 
     setRefreshing(true);
 
@@ -1027,7 +1402,68 @@ export default function AdminAgendaScreen() {
           onToday={goToToday}
         />
 
-        {loading ? (
+        {revalidating && currentData && !error ? (
+
+          <View
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'center',
+              paddingVertical: 8,
+              gap: 8,
+            }}
+          >
+
+            <ActivityIndicator
+              size="small"
+              color={colors.primary}
+            />
+
+            <Text
+              style={{
+                fontSize: 12,
+                color: colors.textMuted,
+              }}
+            >
+              Actualizando agenda...
+            </Text>
+
+          </View>
+
+        ) : null}
+
+        {error && currentData ? (
+
+          <View style={styles.errorContainer}>
+
+            <Text style={styles.errorDescription}>
+              No se ha podido actualizar la agenda.
+              Se muestra la última información disponible.
+            </Text>
+
+            <Pressable
+              accessibilityRole="button"
+              onPress={refreshAgenda}
+              style={styles.retryButton}
+            >
+              <Text style={styles.retryText}>
+                Actualizar
+              </Text>
+            </Pressable>
+
+          </View>
+
+        ) : null}
+
+        <View
+          pointerEvents={
+            currentData && (revalidating || error)
+              ? 'none'
+              : 'auto'
+          }
+        >
+
+        {(loading || (!currentData && !error)) ? (
 
           <View style={styles.loadingContainer}>
 
@@ -1042,7 +1478,7 @@ export default function AdminAgendaScreen() {
 
           </View>
 
-        ) : error ? (
+        ) : error && !currentData ? (
 
           <View style={styles.errorContainer}>
 
@@ -1132,6 +1568,8 @@ export default function AdminAgendaScreen() {
           </View>
         )}
 
+      </View>
+
       </ScrollView>
 
       {selectedAppointment && (
@@ -1214,10 +1652,15 @@ export default function AdminAgendaScreen() {
 
           onCreated={(result) => {
 
+            invalidateAdminAgendaCache();
+            clearAdminHomeCache();
+
+            forceRefreshRef.current = true;
+            preserveDataRef.current = true;
+
             setNewAppointment(null);
 
-            setData(null);
-            setLoading(true);
+            setRevalidating(true);
             setError(null);
 
             setRefreshVersion(

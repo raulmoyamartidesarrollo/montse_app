@@ -205,7 +205,7 @@ test('Crea un paciente y una cita en la misma operación', async (t) => {
 
   assert.equal(
     mock.transactions[0].writes.length,
-    5
+    6
   );
 });
 

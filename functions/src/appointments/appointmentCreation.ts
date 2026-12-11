@@ -26,7 +26,6 @@ import {
 } from "./appointmentDetailsSerializer";
 
 import {
-  previewAppointment,
   previewAppointmentAvailability,
 } from "./appointmentPreview";
 
@@ -244,27 +243,8 @@ export async function createAppointments(
 
   let clientId = "";
 
-  if (!creatingNewPatient) {
-    clientId = input.clientId;
-
-    const clientSnapshot =
-      await transaction.get(
-        centerRef
-          .collection("clients")
-          .doc(clientId)
-      );
-
-    client = clientSnapshot.data();
-
-    assertFullAppointmentAccess(
-      role,
-      clientSnapshot.exists,
-      client
-    );
-  }
-
   // ------------------------------------------------
-  // EVITAR OPERACIONES DUPLICADAS
+  // PACIENTE Y CONTROL DE OPERACION
   // ------------------------------------------------
 
   const operationId = hashValue(
@@ -275,8 +255,38 @@ export async function createAppointments(
     .collection("appointmentRequests")
     .doc(operationId);
 
-  const operationSnapshot =
-    await transaction.get(operationRef);
+  if (!creatingNewPatient) {
+    clientId = input.clientId;
+  }
+
+  // Ambas lecturas son independientes y se realizan
+  // dentro de la misma transaccion de escritura.
+
+  const [
+    clientSnapshot,
+    operationSnapshot,
+  ] = await Promise.all([
+    creatingNewPatient
+      ? Promise.resolve(null)
+      : transaction.get(
+          centerRef
+            .collection("clients")
+            .doc(clientId)
+        ),
+
+    transaction.get(operationRef),
+  ]);
+
+  if (clientSnapshot !== null) {
+
+    client = clientSnapshot.data();
+
+    assertFullAppointmentAccess(
+      role,
+      clientSnapshot.exists,
+      client
+    );
+  }
 
   const fingerprint =
     getOperationFingerprint(input);
@@ -407,22 +417,29 @@ export async function createAppointments(
       current.dateISO
     );
 
-  const preview = creatingNewPatient
-    ? await previewAppointmentAvailability(
-        transaction,
-        centerRef,
-        centerSnapshot,
-        input,
-        now
-      )
-    : await previewAppointment(
-        transaction,
-        centerRef,
-        centerSnapshot,
-        role,
-        input,
-        now
-      );
+  // El paciente existente ya se ha recuperado
+  // y autorizado dentro de esta transaccion.
+  // Conservamos la validacion de paciente inactivo
+  // sin realizar una segunda lectura de Firestore.
+
+  if (
+    !creatingNewPatient &&
+    client?.status === "inactive"
+  ) {
+    throw new HttpsError(
+      "failed-precondition",
+      "El paciente está inactivo."
+    );
+  }
+
+  const preview =
+    await previewAppointmentAvailability(
+      transaction,
+      centerRef,
+      centerSnapshot,
+      input,
+      now
+    );
 
   const availableOccurrences =
     preview.occurrences.filter(

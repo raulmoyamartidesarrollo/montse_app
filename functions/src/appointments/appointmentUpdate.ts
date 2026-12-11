@@ -291,21 +291,31 @@ export async function updateAppointment(
   // PACIENTE Y SERVICIO SELECCIONADOS
   // ------------------------------------------------
 
+  const serviceChanged =
+    appointment.serviceId !== input.serviceId;
+
+  // Reutilizar el paciente original cuando no cambia.
+  // Consultar el servicio solamente si ha cambiado.
+
   const [
     clientSnapshot,
     serviceSnapshot,
   ] = await Promise.all([
-    transaction.get(
-      centerRef
-        .collection("clients")
-        .doc(input.clientId)
-    ),
+    originalClientId === input.clientId
+      ? Promise.resolve(originalClientSnapshot)
+      : transaction.get(
+          centerRef
+            .collection("clients")
+            .doc(input.clientId)
+        ),
 
-    transaction.get(
-      centerRef
-        .collection("services")
-        .doc(input.serviceId)
-    ),
+    serviceChanged
+      ? transaction.get(
+          centerRef
+            .collection("services")
+            .doc(input.serviceId)
+        )
+      : Promise.resolve(null),
   ]);
 
   const client =
@@ -347,10 +357,7 @@ export async function updateAppointment(
   }
 
   const service =
-    serviceSnapshot.data();
-
-  const serviceChanged =
-    appointment.serviceId !== input.serviceId;
+    serviceSnapshot?.data();
 
   let serviceName =
     appointment.serviceName;
@@ -363,7 +370,7 @@ export async function updateAppointment(
 
   if (serviceChanged) {
     if (
-      !serviceSnapshot.exists ||
+      !serviceSnapshot?.exists ||
       !service ||
       service.deleted === true ||
       service.active !== true ||

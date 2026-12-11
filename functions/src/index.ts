@@ -1,9 +1,20 @@
 import {
+  serializeScheduleDocumentVersion,
+  assertScheduleDocumentVersion,
+} from "./schedules/scheduleDocumentVersion";
+
+import {
+  validateSpecialScheduleUpdateInput,
+} from "./schedules/specialSchedule";
+
+import {
   readAdminHomeSummary,
+  readAdminHomeSummaryV2,
 } from "./adminHome/adminHomeRepository";
 
 import {
   type GetAdminHomeResponse,
+  type GetAdminHomeV2Response,
 } from "./adminHome/adminHomeTypes";
 
 import { serializeCenterClient } from "./clients/clientSerializer";
@@ -80,6 +91,11 @@ import {
 import {
   readCenterAppointments,
 } from "./appointments/appointmentDetailsRepository";
+
+import {
+  readAdminAgendaData,
+} from "./appointments/adminAgendaRepository";
+
 
 
 import {
@@ -5682,6 +5698,15 @@ export const createPatientClinicalSession = onCall(
 
     const result = await db.runTransaction(
       async (transaction) => {
+
+      const availabilityLock =
+        appointmentRef !== null
+          ? await readCenterAvailabilityLock(
+              transaction,
+              centerRef
+            )
+          : null;
+
       // Todas las lecturas antes de las escrituras.
       const userSnapshot = await transaction.get(userRef);
       const centerSnapshot = await transaction.get(centerRef);
@@ -5942,6 +5967,15 @@ export const createPatientClinicalSession = onCall(
           updatedBy: uid,
           updatedAt: FieldValue.serverTimestamp(),
         });
+
+        if (availabilityLock !== null) {
+
+          updateCenterAvailabilityLock(
+            transaction,
+            availabilityLock,
+            uid
+          );
+        }
       }
 
       // Auditoría propia de la sesión.
@@ -7133,6 +7167,13 @@ export const deletePatientClinicalSession = onCall(
 
     await db.runTransaction(async (transaction) => {
 
+      const availabilityLock =
+        await readCenterAvailabilityLock(
+          transaction,
+          centerRef
+        );
+
+
       const [userSnapshot, centerSnapshot, clientSnapshot, episodeSnapshot, sessionSnapshot] =
 
         await Promise.all([
@@ -7290,6 +7331,12 @@ export const deletePatientClinicalSession = onCall(
           updatedBy: uid,
           updatedAt: FieldValue.serverTimestamp(),
         });
+
+        updateCenterAvailabilityLock(
+          transaction,
+          availabilityLock,
+          uid
+        );
       }
 
       transaction.update(sessionRef, {
@@ -8104,6 +8151,11 @@ export const getCenterSpecialSchedules = onCall(
                   .toISOString(),
 
                 updatedBy: data.updatedBy,
+
+                version:
+                  serializeScheduleDocumentVersion(
+                    data.updatedAt
+                  ),
               };
             } catch {
               console.error(
@@ -8336,7 +8388,7 @@ export const updateCenterSpecialSchedule = onCall(
     // VALIDAR PETICIÓN
     // --------------------------------------------------
 
-    const schedule = validateSpecialScheduleInput(
+    const schedule = validateSpecialScheduleUpdateInput(
       request.data
     );
 
@@ -8422,6 +8474,11 @@ export const updateCenterSpecialSchedule = onCall(
       // --------------------------------------------------
       // ACTUALIZAR CAMPOS EDITABLES
       // --------------------------------------------------
+
+      assertScheduleDocumentVersion(
+        storedSchedule.updatedAt,
+        schedule.expectedVersion
+      );
 
       transaction.update(specialScheduleRef, {
         closed: schedule.closed,
@@ -8686,6 +8743,11 @@ function serializeCenterVacation(
         .toISOString(),
 
       updatedBy: data.updatedBy,
+
+      version:
+        serializeScheduleDocumentVersion(
+          data.updatedAt
+        ),
     };
   } catch {
     console.error(
@@ -8711,6 +8773,101 @@ function serializeCenterVacation(
  * Los límites de los periodos son inclusivos,
  * excepto el límite del histórico.
  */
+export const getCenterVacationById = onCall(
+  {
+    region: "europe-west1",
+    enforceAppCheck: false,
+  },
+  async (request) => {
+    if (!request.auth) {
+      throw new HttpsError(
+        "unauthenticated",
+        "Debes iniciar sesión."
+      );
+    }
+
+    const uid = request.auth.uid;
+
+    const userRecord = await getAuth().getUser(uid);
+
+    if (userRecord.disabled) {
+      throw new HttpsError(
+        "permission-denied",
+        "La cuenta está deshabilitada."
+      );
+    }
+
+    const input = validateVacationIdInput(
+      request.data
+    );
+
+    const userRef = db
+      .collection("users")
+      .doc(uid);
+
+    const centerRef = db
+      .collection("centers")
+      .doc(CENTER_ID);
+
+    const vacationRef = centerRef
+      .collection("vacations")
+      .doc(input.vacationId);
+
+    return db.runTransaction(
+      async (transaction) => {
+        const [
+          userSnapshot,
+          centerSnapshot,
+          vacationSnapshot,
+        ] = await Promise.all([
+          transaction.get(userRef),
+          transaction.get(centerRef),
+          transaction.get(vacationRef),
+        ]);
+
+        const permissions =
+          resolveSchedulePermissions(
+            uid,
+            CENTER_ID,
+            userSnapshot.data(),
+            centerSnapshot.data()
+          );
+
+        const vacation = vacationSnapshot.exists
+          ? serializeCenterVacation(vacationSnapshot)
+          : null;
+
+        return {
+          success: true,
+
+          permissions: {
+            canWriteSchedules:
+              permissions.canWriteSchedules,
+
+            canReadPrivateReasons:
+              permissions.canReadPrivateReasons,
+          },
+
+          vacation: vacation === null
+            ? null
+            : {
+                ...vacation,
+
+                reason: serializeScheduleReason(
+                  "vacation",
+                  vacation.reason,
+                  permissions
+                ),
+              },
+        };
+      },
+      {
+        readOnly: true,
+      }
+    );
+  }
+);
+
 export const getCenterVacations = onCall(
   {
     region: "europe-west1",
@@ -9448,6 +9605,11 @@ export const updateCenterVacation = onCall(
         // VALIDAR RESTRICCIONES TEMPORALES
         // --------------------------------------------
 
+        assertScheduleDocumentVersion(
+          vacationSnapshot.data()?.updatedAt,
+          vacation.expectedVersion
+        );
+
         assertVacationUpdateAllowed(
           storedVacation,
           vacation
@@ -9859,7 +10021,7 @@ export const getCenterAvailability = onCall(
           };
         },
         {
-          readOnly: false,
+          readOnly: true,
         }
       );
 
@@ -10012,7 +10174,7 @@ export const getCenterAppointments = onCall(
           );
         },
         {
-          readOnly: false,
+          readOnly: true,
         }
       );
 
@@ -10032,6 +10194,190 @@ export const getCenterAppointments = onCall(
         query.toDateISO,
 
       appointments,
+    };
+  }
+);
+
+
+// ==================================================
+// CONSULTAR AGENDA ADMINISTRATIVA UNIFICADA
+// ==================================================
+
+export const getAdminAgenda = onCall(
+  {
+    region: "europe-west1",
+    enforceAppCheck: false,
+  },
+  async (request) => {
+
+    // ------------------------------------------------
+    // AUTENTICACION
+    // ------------------------------------------------
+
+    if (!request.auth) {
+      throw new HttpsError(
+        "unauthenticated",
+        "Debes iniciar sesión."
+      );
+    }
+
+    const uid = request.auth.uid;
+
+    // ------------------------------------------------
+    // VALIDAR INTERVALO
+    // ------------------------------------------------
+
+    const query =
+      validateAppointmentDateQuery(
+        request.data
+      );
+
+    // ------------------------------------------------
+    // COMPROBAR CUENTA
+    // ------------------------------------------------
+
+    const userRecord =
+      await getAuth().getUser(uid);
+
+    if (userRecord.disabled) {
+      throw new HttpsError(
+        "permission-denied",
+        "La cuenta está deshabilitada."
+      );
+    }
+
+    // ------------------------------------------------
+    // REFERENCIAS FIRESTORE
+    // ------------------------------------------------
+
+    const userRef = db
+      .collection("users")
+      .doc(uid);
+
+    const centerRef = db
+      .collection("centers")
+      .doc(CENTER_ID);
+
+    // ------------------------------------------------
+    // CONSULTA UNIFICADA
+    // ------------------------------------------------
+
+    const {
+      appointments,
+      availabilityData,
+      permissions,
+    } = await db.runTransaction(
+      async (transaction) => {
+
+        const [
+          userSnapshot,
+          centerSnapshot,
+        ] = await Promise.all([
+          transaction.get(userRef),
+          transaction.get(centerRef),
+        ]);
+
+        const role =
+          resolveAppointmentManagementRole(
+            uid,
+            CENTER_ID,
+            userSnapshot.data(),
+            centerSnapshot.data()
+          );
+
+        const permissions =
+          resolveSchedulePermissions(
+            uid,
+            CENTER_ID,
+            userSnapshot.data(),
+            centerSnapshot.data()
+          );
+
+        const agenda =
+          await readAdminAgendaData(
+            transaction,
+            centerRef,
+            centerSnapshot,
+            role,
+            query
+          );
+
+        return {
+          ...agenda,
+          permissions,
+        };
+      },
+      {
+        readOnly: true,
+      }
+    );
+
+    // ------------------------------------------------
+    // CALCULAR DISPONIBILIDAD
+    // ------------------------------------------------
+
+    const now = new Date();
+
+    const days =
+      calculateCenterAvailabilityRange(
+        availabilityData,
+        query,
+        now
+      ).map((day) => ({
+        ...day,
+
+        reason: serializeScheduleReason(
+          day.source,
+          day.reason,
+          permissions
+        ),
+      }));
+
+    // ------------------------------------------------
+    // RESPUESTA UNIFICADA
+    // ------------------------------------------------
+
+    return {
+      success: true,
+
+      appointments: {
+        success: true,
+
+        timezone: SCHEDULE_TIMEZONE,
+
+        fromDateISO:
+          query.fromDateISO,
+
+        toDateISO:
+          query.toDateISO,
+
+        appointments,
+      },
+
+      availability: {
+        success: true,
+
+        timezone: SCHEDULE_TIMEZONE,
+
+        fromDateISO:
+          query.fromDateISO,
+
+        toDateISO:
+          query.toDateISO,
+
+        calculatedAt:
+          now.toISOString(),
+
+        permissions: {
+          canWriteSchedules:
+            permissions.canWriteSchedules,
+
+          canReadPrivateReasons:
+            permissions.canReadPrivateReasons,
+        },
+
+        days,
+      },
     };
   }
 );
@@ -10100,7 +10446,10 @@ export const previewCenterAppointment = onCall(
           uid,
           CENTER_ID,
           input
-        )
+        ),
+      {
+        readOnly: true,
+      }
     );
   }
 );
@@ -10966,6 +11315,145 @@ export const getAdminHome = onCall(
         // --------------------------------------------
 
         return readAdminHomeSummary(
+          transaction,
+          centerRef,
+          centerSnapshot,
+          role,
+          now
+        );
+      },
+      {
+        readOnly: true,
+      }
+    );
+  }
+);
+
+// ==================================================
+// INICIO UNIFICADO V2
+// ==================================================
+
+export const getAdminHomeV2 = onCall(
+  {
+    region: "europe-west1",
+    enforceAppCheck: false,
+  },
+  async (request): Promise<GetAdminHomeV2Response> => {
+
+    // ------------------------------------------------
+    // AUTENTICACION
+    // ------------------------------------------------
+
+    if (!request.auth) {
+      throw new HttpsError(
+        "unauthenticated",
+        "Debes iniciar sesión."
+      );
+    }
+
+    const uid = request.auth.uid;
+
+    // ------------------------------------------------
+    // VALIDAR PARAMETROS
+    // ------------------------------------------------
+
+    const input: unknown = request.data;
+
+    if (
+      typeof input !== "object" ||
+      input === null ||
+      Array.isArray(input) ||
+      Object.keys(input).length !== 0
+    ) {
+      throw new HttpsError(
+        "invalid-argument",
+        "La consulta de inicio no admite parámetros."
+      );
+    }
+
+    // ------------------------------------------------
+    // COMPROBAR CUENTA
+    // ------------------------------------------------
+
+    const userRecord =
+      await getAuth().getUser(uid).catch(
+        (error: unknown) => {
+
+          if (
+            typeof error === "object" &&
+            error !== null &&
+            "code" in error &&
+            error.code === "auth/user-not-found"
+          ) {
+            throw new HttpsError(
+              "permission-denied",
+              "La cuenta ya no está disponible."
+            );
+          }
+
+          // No ocultar errores de infraestructura
+          // ni convertirlos en errores de permisos.
+          throw error;
+        }
+      );
+
+    if (userRecord.disabled) {
+      throw new HttpsError(
+        "permission-denied",
+        "La cuenta está deshabilitada."
+      );
+    }
+
+    // ------------------------------------------------
+    // REFERENCIAS FIRESTORE
+    // ------------------------------------------------
+
+    const userRef = db
+      .collection("users")
+      .doc(uid);
+
+    const centerRef = db
+      .collection("centers")
+      .doc(CENTER_ID);
+
+    // ------------------------------------------------
+    // REFERENCIA TEMPORAL UNIFICADA
+    // ------------------------------------------------
+
+    const now = new Date();
+
+    // ------------------------------------------------
+    // RECUPERACION TRANSACCIONAL
+    // ------------------------------------------------
+
+    return db.runTransaction(
+      async (transaction) => {
+
+        const [
+          userSnapshot,
+          centerSnapshot,
+        ] = await Promise.all([
+          transaction.get(userRef),
+          transaction.get(centerRef),
+        ]);
+
+        // --------------------------------------------
+        // RESOLVER PERMISOS EFECTIVOS
+        // --------------------------------------------
+
+        const role =
+          resolveAppointmentManagementRole(
+            uid,
+            CENTER_ID,
+            userSnapshot.data(),
+            centerSnapshot.data()
+          );
+
+        // --------------------------------------------
+        // RECUPERAR RESUMEN AUTORIZADO
+        // --------------------------------------------
+
+        return readAdminHomeSummaryV2(
           transaction,
           centerRef,
           centerSnapshot,

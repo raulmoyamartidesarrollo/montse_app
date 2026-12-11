@@ -50,6 +50,45 @@ function setup(data, error = null) {
   const module = { exports: {} };
 
   function mockRequire(name) {
+
+    if (name === "../utils/performanceMonitor") {
+
+      const monitorSource = fs.readFileSync(
+        path.resolve(
+          __dirname,
+          "../src/utils/performanceMonitor.ts"
+        ),
+        "utf8"
+      );
+
+      const monitorCompiled = ts.transpileModule(
+        monitorSource,
+        {
+          compilerOptions: {
+            target: ts.ScriptTarget.ES2022,
+            module: ts.ModuleKind.CommonJS,
+          },
+        }
+      ).outputText;
+
+      const monitorModule = {
+        exports: {},
+      };
+
+      const monitorFactory = vm.runInThisContext(
+        "(function(module, exports) {" +
+          monitorCompiled +
+          "\n})"
+      );
+
+      monitorFactory(
+        monitorModule,
+        monitorModule.exports
+      );
+
+      return monitorModule.exports;
+    }
+
     switch (name) {
 
       case "firebase/functions":
@@ -71,6 +110,18 @@ function setup(data, error = null) {
               }
 
               return { data };
+            };
+          },
+        };
+
+      case "./centerAppointments":
+        return {
+          async getCenterAppointments(input) {
+            return {
+              success: true,
+              timezone: "Europe/Madrid",
+              ...input,
+              appointments: [],
             };
           },
         };
@@ -121,7 +172,12 @@ function setup(data, error = null) {
 test("Registra Cloud Function correcta", () => {
   const mock = setup(ownerResponse());
 
-  assert.equal(mock.registrations.length, 1);
+  assert.equal(mock.registrations.length, 2);
+
+  assert.equal(
+    mock.registrations[1].callableName,
+    "getAdminHomeV2"
+  );
 
   assert.equal(
     mock.registrations[0].callableName,

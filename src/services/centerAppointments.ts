@@ -1,3 +1,14 @@
+import {
+  validateCenterAvailabilityResponse,
+} from '../utils/centerAvailabilityValidation';
+
+import {
+  validateCenterAppointmentsResponse,
+  isValidAppointmentPackageUsage,
+} from '../utils/centerAppointmentsValidation';
+
+import { measurePerformance } from '../utils/performanceMonitor';
+
 import { httpsCallable } from 'firebase/functions';
 
 import { functions } from '../lib/firebase';
@@ -13,9 +24,6 @@ import {
   isValidDateISO,
 } from '../utils/centerScheduleDates';
 
-import {
-  isCenterSchedulePermissions,
-} from '../types/centerSchedulePermissions';
 
 import type {
   GetCenterAppointmentsInput,
@@ -194,187 +202,20 @@ function isValidPreviewSummary(
 // CONSULTAR CITAS
 // ==================================================
 
-function isValidAppointmentPackageUsage(
-  value: unknown
-): boolean {
-
-  // Compatibilidad con versiones anteriores del backend.
-
-  if (value === undefined || value === null) {
-    return true;
-  }
-
-  if (
-    typeof value !== 'object' ||
-    Array.isArray(value)
-  ) {
-    return false;
-  }
-
-  const usage =
-    value as Record<string, unknown>;
-
-  const isValidId = (id: unknown): boolean =>
-    typeof id === 'string' &&
-    /^[a-zA-Z0-9_-]{1,128}$/.test(id) &&
-    !/^__.*__$/.test(id);
-
-  const isValidAuditUserId = (
-    id: unknown
-  ): boolean =>
-    typeof id === 'string' &&
-    id.length > 0 &&
-    id.length <= 128 &&
-    id.trim() === id;
-
-  const allowedKeys = [
-    'packageId',
-    'movementId',
-    'consumedAt',
-    'consumedBy',
-    'refund',
-  ];
-
-  if (
-    !Object.keys(usage).every(
-      (key) => allowedKeys.includes(key)
-    ) ||
-    !isValidId(usage.packageId) ||
-    !isValidId(usage.movementId) ||
-    typeof usage.consumedAt !== 'string' ||
-    !Number.isFinite(Date.parse(usage.consumedAt)) ||
-    !isValidAuditUserId(usage.consumedBy)
-  ) {
-    return false;
-  }
-
-  if (
-    usage.refund === undefined ||
-    usage.refund === null
-  ) {
-    return true;
-  }
-
-  if (
-    typeof usage.refund !== 'object' ||
-    Array.isArray(usage.refund)
-  ) {
-    return false;
-  }
-
-  const refund =
-    usage.refund as Record<string, unknown>;
-
-  return (
-    Object.keys(refund).length === 4 &&
-    isValidId(refund.movementId) &&
-    refund.movementId !== usage.movementId &&
-    typeof refund.refundedAt === 'string' &&
-    Number.isFinite(Date.parse(refund.refundedAt)) &&
-    Date.parse(refund.refundedAt) >=
-      Date.parse(usage.consumedAt) &&
-    isValidAuditUserId(refund.refundedBy) &&
-    typeof refund.reason === 'string' &&
-    refund.reason.trim() === refund.reason &&
-    refund.reason.length > 0 &&
-    refund.reason.length <= 300
-  );
-}
-
 export async function getCenterAppointments(
   input: GetCenterAppointmentsInput
 ): Promise<GetCenterAppointmentsResponse> {
 
   const response =
-    await getCenterAppointmentsCallable(input);
-
-  const data = response.data;
-
-  if (
-    !data ||
-    data.success !== true ||
-    data.timezone !== APPOINTMENT_TIMEZONE ||
-    data.fromDateISO !== input.fromDateISO ||
-    data.toDateISO !== input.toDateISO ||
-    !Array.isArray(data.appointments)
-  ) {
-    throw new Error(
-      'No se han podido recuperar las citas de la agenda.'
+    await measurePerformance(
+      'getCenterAppointments',
+      () => getCenterAppointmentsCallable(input)
     );
-  }
 
-  if (
-    !data.appointments.every(
-      (appointment) =>
-        appointment &&
-        (
-          appointment.visibility === 'full' ||
-          appointment.visibility === 'restricted'
-        ) &&
-        typeof appointment.dateISO === 'string' &&
-        appointment.dateISO >= input.fromDateISO &&
-        appointment.dateISO <= input.toDateISO &&
-        typeof appointment.startTime === 'string' &&
-        typeof appointment.endTime === 'string' &&
-        appointment.durationMinutes ===
-          APPOINTMENT_DURATION_MINUTES &&
-        (
-          appointment.visibility === 'restricted' ||
-          (
-            isValidAppointmentPackageUsage(
-              appointment.sessionPackageUsage
-            ) &&
-            (
-              appointment.sessionPackageUsage == null ||
-              appointment.status === 'completed' ||
-              appointment.status === 'cancelled' ||
-              appointment.status === 'no_show'
-            )
-          )
-        )
-    )
-  ) {
-    throw new Error(
-      'La agenda contiene citas con un formato no válido.'
-    );
-  }
-
-  return {
-    ...data,
-
-    appointments: data.appointments.map(
-      (appointment) => {
-
-        // Mantener únicamente los campos públicos
-        // de los bloques de ocupación restringidos.
-
-        if (appointment.visibility === 'restricted') {
-          return {
-            visibility: 'restricted' as const,
-            dateISO: appointment.dateISO,
-            startTime: appointment.startTime,
-            endTime: appointment.endTime,
-            durationMinutes:
-              APPOINTMENT_DURATION_MINUTES,
-          };
-        }
-
-        return {
-          ...appointment,
-          sessionPackageUsage:
-            appointment.sessionPackageUsage == null
-              ? null
-              : {
-                  ...appointment.sessionPackageUsage,
-
-                  refund:
-                    appointment.sessionPackageUsage.refund ??
-                    null,
-                },
-        };
-      }
-    ),
-  };
+  return validateCenterAppointmentsResponse(
+    response.data,
+    input
+  );
 }
 
 // ==================================================
@@ -498,14 +339,17 @@ export async function getPatientAppointments(
   }
 
   const response =
-    await getPatientAppointmentsCallable({
+    await measurePerformance(
+      'getPatientAppointments',
+      () => getPatientAppointmentsCallable({
       clientId: input.clientId,
       view: input.view,
       pageSize,
       ...(input.cursor !== undefined
         ? { cursor: input.cursor }
         : {}),
-    });
+    })
+    );
 
   const data = response.data;
 
@@ -728,92 +572,15 @@ export async function getCenterAvailability(
 ): Promise<GetCenterAvailabilityResponse> {
 
   const response =
-    await getCenterAvailabilityCallable(input);
-
-  const data = response.data;
-
-  if (
-    !data ||
-    data.success !== true ||
-    data.timezone !== APPOINTMENT_TIMEZONE ||
-    data.fromDateISO !== input.fromDateISO ||
-    data.toDateISO !== input.toDateISO ||
-    !isNonEmptyString(data.calculatedAt) ||
-    !isCenterSchedulePermissions(data.permissions) ||
-    !Array.isArray(data.days)
-  ) {
-    throw new Error(
-      'No se ha podido recuperar la disponibilidad.'
+    await measurePerformance(
+      'getCenterAvailability',
+      () => getCenterAvailabilityCallable(input)
     );
-  }
 
-  if (
-    !data.days.every(
-      (day) =>
-        day &&
-        typeof day.dateISO === 'string' &&
-        day.dateISO >= input.fromDateISO &&
-        day.dateISO <= input.toDateISO &&
-        typeof day.closed === 'boolean' &&
-        typeof day.reason === 'string' &&
-        [
-          'weekly',
-          'special',
-          'vacation',
-          'unconfigured',
-        ].includes(day.source) &&
-        Array.isArray(day.periods) &&
-        day.periods.every(
-          (period) =>
-            period &&
-            typeof period.start === 'string' &&
-            typeof period.end === 'string'
-        ) &&
-        Array.isArray(day.slots) &&
-        day.slots.every(
-          (slot) =>
-            slot &&
-            typeof slot.startTime === 'string' &&
-            typeof slot.endTime === 'string' &&
-            [
-              'available',
-              'occupied',
-              'past',
-            ].includes(slot.status)
-        )
-    )
-  ) {
-    throw new Error(
-      'La disponibilidad contiene datos no válidos.'
-    );
-  }
-
-  return {
-    ...data,
-
-    permissions: {
-      canWriteSchedules:
-        data.permissions.canWriteSchedules,
-
-      canReadPrivateReasons:
-        data.permissions.canReadPrivateReasons,
-    },
-
-    days: data.days.map((day) => ({
-      ...day,
-
-      reason:
-        data.permissions.canReadPrivateReasons
-          ? day.reason
-          : day.source === 'vacation'
-            ? 'Vacaciones'
-            : day.source === 'special'
-              ? 'Horario especial'
-              : day.source === 'unconfigured'
-                ? 'Horario semanal no configurado.'
-                : '',
-    })),
-  };
+  return validateCenterAvailabilityResponse(
+    response.data,
+    input
+  );
 }
 
 // ==================================================
@@ -825,7 +592,10 @@ export async function previewCenterAppointment(
 ): Promise<PreviewCenterAppointmentResponse> {
 
   const response =
-    await previewCenterAppointmentCallable(input);
+    await measurePerformance(
+      'previewCenterAppointment',
+      () => previewCenterAppointmentCallable(input)
+    );
 
   const data = response.data;
 
@@ -864,7 +634,10 @@ export async function createCenterAppointment(
 ): Promise<CreateCenterAppointmentResponse> {
 
   const response =
-    await createCenterAppointmentCallable(input);
+    await measurePerformance(
+      'createCenterAppointment',
+      () => createCenterAppointmentCallable(input)
+    );
 
   const data = response.data;
 
@@ -926,7 +699,10 @@ export async function updateCenterAppointment(
 ): Promise<UpdateCenterAppointmentResponse> {
 
   const response =
-    await updateCenterAppointmentCallable(input);
+    await measurePerformance(
+      'updateCenterAppointment',
+      () => updateCenterAppointmentCallable(input)
+    );
 
   const data = response.data;
 
@@ -955,7 +731,10 @@ export async function setCenterAppointmentStatus(
 ): Promise<SetCenterAppointmentStatusResponse> {
 
   const response =
-    await setCenterAppointmentStatusCallable(input);
+    await measurePerformance(
+      'setCenterAppointmentStatus',
+      () => setCenterAppointmentStatusCallable(input)
+    );
 
   const data = response.data;
 
@@ -982,7 +761,10 @@ export async function deleteCenterAppointment(
 ): Promise<DeleteCenterAppointmentResponse> {
 
   const response =
-    await deleteCenterAppointmentCallable(input);
+    await measurePerformance(
+      'deleteCenterAppointment',
+      () => deleteCenterAppointmentCallable(input)
+    );
 
   const data = response.data;
 
@@ -1009,7 +791,10 @@ export async function previewCenterAppointmentSeries(
 ): Promise<PreviewCenterAppointmentSeriesResponse> {
 
   const response =
-    await previewCenterAppointmentSeriesCallable(input);
+    await measurePerformance(
+      'previewCenterAppointmentSeries',
+      () => previewCenterAppointmentSeriesCallable(input)
+    );
 
   const data = response.data;
 
@@ -1044,7 +829,10 @@ export async function updateCenterAppointmentSeries(
 ): Promise<UpdateCenterAppointmentSeriesResponse> {
 
   const response =
-    await updateCenterAppointmentSeriesCallable(input);
+    await measurePerformance(
+      'updateCenterAppointmentSeries',
+      () => updateCenterAppointmentSeriesCallable(input)
+    );
 
   const data = response.data;
 

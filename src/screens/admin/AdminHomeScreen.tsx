@@ -121,8 +121,9 @@ export default function AdminHomeScreen() {
     }
   );
 
+  // Mostrar carga completa solo si no existen datos.
   const busy =
-    loading || refreshing;
+    loading && !data;
 
   const appointments =
     data?.upcoming.appointments ?? [];
@@ -168,6 +169,26 @@ export default function AdminHomeScreen() {
           </Text>
 
         </View>
+
+        {data && error ? (
+          <View style={styles.dailyMessage}>
+
+            <Text style={styles.dailyMessageText}>
+              No se han podido actualizar los datos.
+              Se muestra la última información disponible.
+            </Text>
+
+            <Pressable
+              accessibilityRole="button"
+              onPress={retry}
+            >
+              <Text style={styles.sectionLinkText}>
+                Actualizar
+              </Text>
+            </Pressable>
+
+          </View>
+        ) : null}
 
         <HomeDashboardStats
           metrics={data?.metrics ?? null}
@@ -305,7 +326,7 @@ export default function AdminHomeScreen() {
               </Text>
             </View>
 
-          ) : error || todayAppointmentsError ? (
+          ) : (!data && error) || todayAppointmentsError ? (
 
             <View style={styles.dailyMessage}>
               <Text style={styles.dailyMessageText}>
@@ -401,7 +422,7 @@ export default function AdminHomeScreen() {
 
             </View>
 
-          ) : error ? (
+          ) : error && !data ? (
 
             <View style={styles.emptyCard}>
 

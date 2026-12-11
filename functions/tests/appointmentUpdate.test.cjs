@@ -1214,7 +1214,7 @@ test('Actualiza cita y bloqueo en la misma transacción', async (t) => {
   const writes =
     mock.transactions[0].writes;
 
-  assert.equal(writes.length, 2);
+  assert.equal(writes.length, 3);
 
   assert.equal(writes[0].type, 'update');
   assert.equal(writes[0].ref.path, APPOINTMENT_PATH);
@@ -1517,5 +1517,96 @@ test('El serializador completa los nanosegundos con ceros', () => {
       new Timestamp(1795600800, 1)
     ),
     '1795600800:000000001'
+  );
+});
+
+
+// ==================================================
+// TESTS DE RENDIMIENTO DE EDICION
+// ==================================================
+
+test('Rendimiento: editar notas consulta el paciente una vez', async (t) => {
+
+  freezeClock(t);
+
+  const mock = mockWithAppointment();
+
+  await update(mock, {
+    notes: 'Observaciones actualizadas',
+  });
+
+  const reads = mock.transactions.at(-1).reads;
+
+  const patientPath =
+    `${CENTER_PATH}/clients/${UPDATE_INPUT.clientId}`;
+
+  assert.equal(
+    reads.filter((path) => path === patientPath).length,
+    1
+  );
+});
+
+test('Rendimiento: editar notas no consulta el servicio', async (t) => {
+
+  freezeClock(t);
+
+  const mock = mockWithAppointment();
+
+  await update(mock, {
+    notes: 'Observaciones actualizadas',
+  });
+
+  const reads = mock.transactions.at(-1).reads;
+
+  const servicePath =
+    `${CENTER_PATH}/services/${UPDATE_INPUT.serviceId}`;
+
+  assert.equal(
+    reads.filter((path) => path === servicePath).length,
+    0
+  );
+});
+
+test('Rendimiento: editar notas no recalcula disponibilidad', async (t) => {
+
+  freezeClock(t);
+
+  const mock = mockWithAppointment();
+
+  await update(mock, {
+    notes: 'Observaciones actualizadas',
+  });
+
+  const reads = mock.transactions.at(-1).reads;
+
+  for (const collection of [
+    'appointments',
+    'specialSchedules',
+    'vacations',
+  ]) {
+
+    assert.equal(
+      reads.filter((path) =>
+        path === collection ||
+        path === `${CENTER_PATH}/${collection}`
+      ).length,
+      0
+    );
+  }
+});
+
+test('Rendimiento: editar notas conserva el bloqueo inicial', async (t) => {
+
+  freezeClock(t);
+
+  const mock = mockWithAppointment();
+
+  await update(mock, {
+    notes: 'Observaciones actualizadas',
+  });
+
+  assert.equal(
+    mock.transactions.at(-1).reads[0],
+    LOCK_PATH
   );
 });

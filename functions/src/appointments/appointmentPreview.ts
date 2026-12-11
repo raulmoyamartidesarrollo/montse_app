@@ -18,7 +18,7 @@ import {
 } from "./appointmentAvailability";
 
 import {
-  readCenterAvailabilityData,
+  readCenterAvailabilityForDates,
 } from "./appointmentRepository";
 
 import {
@@ -299,17 +299,15 @@ export async function previewAppointmentAvailability(
   const occurrences:
     AppointmentPreviewOccurrence[] = [];
 
+  const data =
+    await readCenterAvailabilityForDates(
+      transaction,
+      centerRef,
+      centerSnapshot,
+      dates
+    );
+
   for (const dateISO of dates) {
-    const data =
-      await readCenterAvailabilityData(
-        transaction,
-        centerRef,
-        centerSnapshot,
-        {
-          fromDateISO: dateISO,
-          toDateISO: dateISO,
-        }
-      );
 
     const availability =
       calculateDayAvailability(

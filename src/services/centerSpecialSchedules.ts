@@ -1,3 +1,7 @@
+import {
+  isValidScheduleDocumentVersion,
+} from '../utils/scheduleDocumentVersion';
+
 import { httpsCallable } from 'firebase/functions';
 
 import { functions } from '../lib/firebase';
@@ -122,7 +126,8 @@ function isValidSpecialSchedule(
     typeof value.updatedBy !== 'string' ||
     value.updatedBy.trim().length === 0 ||
     !isValidAuditTimestamp(value.createdAt) ||
-    !isValidAuditTimestamp(value.updatedAt)
+    !isValidAuditTimestamp(value.updatedAt) ||
+    !isValidScheduleDocumentVersion(value.version)
   ) {
     return false;
   }

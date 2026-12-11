@@ -1,3 +1,7 @@
+import {
+  useAvailabilityAutoRefresh,
+} from '../../hooks/useAvailabilityAutoRefresh';
+
 import React, {
   useCallback,
   useMemo,
@@ -397,6 +401,29 @@ export default function CenterVacationsScreen() {
     },
     [viewMode, filter, monthISO]
   );
+
+  // ==================================================
+  // SINCRONIZACION AUTOMATICA
+  // ==================================================
+
+  useAvailabilityAutoRefresh({
+
+    isBusy: () =>
+      loadingRef.current ||
+      savingRef.current ||
+      deletingRef.current,
+
+    onRefresh: async () => {
+
+      if (
+        focusedRef.current &&
+        navigation.isFocused()
+      ) {
+
+        await loadVacations('refresh');
+      }
+    },
+  });
 
   // ==================================================
   // ACTUALIZAR AL ENTRAR EN LA PANTALLA

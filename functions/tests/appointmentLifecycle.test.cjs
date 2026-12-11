@@ -410,7 +410,7 @@ for (const current of STATES) {
 
           assert.equal(
             mock.transactions.at(-1).writes.length,
-            2
+            3
           );
         }
 
@@ -1215,7 +1215,7 @@ for (const [name, operation] of OPERATIONS) {
 
     assert.equal(
       transaction.writes.length,
-      2
+      3
     );
 
     assert.equal(

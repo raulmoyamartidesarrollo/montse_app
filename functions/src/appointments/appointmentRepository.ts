@@ -49,6 +49,15 @@ export interface CenterAvailabilityReadOptions {
   maxAppointmentDocuments?: number;
 
   includeAppointmentClientIds?: boolean;
+
+  /**
+   * Documentos del mismo centro e intervalo,
+   * recuperados dentro de la misma transaccion.
+   *
+   * Uso interno del repositorio unificado.
+   */
+  appointmentDocuments?:
+    readonly FirebaseFirestore.DocumentSnapshot[];
 }
 
 // ==================================================
@@ -218,11 +227,16 @@ export async function readCenterAvailabilityData(
   const [
     specialSchedulesSnapshot,
     vacationsSnapshot,
-    appointmentsSnapshot,
+    appointmentDocuments,
   ] = await Promise.all([
     transaction.get(specialSchedulesQuery),
     transaction.get(vacationsQuery),
-    transaction.get(appointmentsQuery),
+
+    options.appointmentDocuments !== undefined
+      ? Promise.resolve(options.appointmentDocuments)
+      : transaction.get(appointmentsQuery).then(
+          (snapshot) => snapshot.docs
+        ),
   ]);
 
   // ------------------------------------------------
@@ -231,7 +245,7 @@ export async function readCenterAvailabilityData(
 
   if (
     maxAppointmentDocuments !== undefined &&
-    appointmentsSnapshot.docs.length >
+    appointmentDocuments.length >
       maxAppointmentDocuments
   ) {
     throw new HttpsError(
@@ -255,7 +269,7 @@ export async function readCenterAvailabilityData(
     );
 
   const appointments =
-    appointmentsSnapshot.docs.map(
+    appointmentDocuments.map(
       serializeAvailabilityAppointment
     );
 
@@ -298,10 +312,10 @@ export async function readCenterAvailabilityData(
     ...(options.includeAppointmentClientIds
       ? {
           appointmentClientIds: new Map(
-            appointmentsSnapshot.docs.map(
+            appointmentDocuments.map(
               (document) => [
                 document.id,
-                document.data().clientId,
+                document.data()?.clientId,
               ]
             )
           ),
@@ -353,4 +367,214 @@ export function calculateCenterAvailabilityRange(
       now
     )
   );
+}
+
+
+// ==================================================
+// DISPONIBILIDAD PARA FECHAS CONCRETAS
+// ==================================================
+
+const AVAILABILITY_DATE_BATCH_SIZE = 30;
+
+/**
+ * Recupera disponibilidad exclusivamente para las
+ * fechas solicitadas, sin consultar los dias intermedios.
+ *
+ * Todas las lecturas pertenecen a la misma transaccion.
+ * No realiza escrituras ni sustituye el bloqueo de
+ * disponibilidad utilizado durante la creacion.
+ */
+export async function readCenterAvailabilityForDates(
+  transaction: FirebaseFirestore.Transaction,
+  centerRef: FirebaseFirestore.DocumentReference,
+  centerSnapshot: FirebaseFirestore.DocumentSnapshot,
+  dates: readonly string[]
+): Promise<CenterAvailabilityData> {
+
+  if (
+    dates.length < 1 ||
+    dates.length > 52 ||
+    new Set(dates).size !== dates.length
+  ) {
+    throw new HttpsError(
+      "invalid-argument",
+      "Las fechas de disponibilidad no son validas."
+    );
+  }
+
+  for (const dateISO of dates) {
+    validateAppointmentDateQuery({
+      fromDateISO: dateISO,
+      toDateISO: dateISO,
+    });
+  }
+
+  // Conservar la consulta original para una sola cita.
+  if (dates.length === 1) {
+    return readCenterAvailabilityData(
+      transaction,
+      centerRef,
+      centerSnapshot,
+      {
+        fromDateISO: dates[0],
+        toDateISO: dates[0],
+      }
+    );
+  }
+
+  const centerData = centerSnapshot.data();
+
+  if (
+    !centerSnapshot.exists ||
+    !centerData ||
+    centerSnapshot.ref.path !== centerRef.path
+  ) {
+    throw new HttpsError(
+      "failed-precondition",
+      "El centro no esta disponible."
+    );
+  }
+
+  const weeklySchedule =
+    serializeAvailabilityWeeklySchedule(
+      centerData.schedule
+    );
+
+  const batches: string[][] = [];
+
+  for (
+    let index = 0;
+    index < dates.length;
+    index += AVAILABILITY_DATE_BATCH_SIZE
+  ) {
+    batches.push(
+      dates.slice(
+        index,
+        index + AVAILABILITY_DATE_BATCH_SIZE
+      )
+    );
+  }
+
+  const [
+    specialSnapshots,
+    appointmentSnapshots,
+    vacationSnapshots,
+  ] = await Promise.all([
+
+    Promise.all(
+      batches.map((batch) =>
+        transaction.get(
+          centerRef
+            .collection("specialSchedules")
+            .where(
+              FieldPath.documentId(),
+              "in",
+              batch
+            )
+        )
+      )
+    ),
+
+    Promise.all(
+      batches.map((batch) =>
+        transaction.get(
+          centerRef
+            .collection("appointments")
+            .where(
+              "dateISO",
+              "in",
+              batch
+            )
+            .select(
+              "dateISO",
+              "startTime",
+              "endTime",
+              "status",
+              "deleted"
+            )
+        )
+      )
+    ),
+
+    Promise.all(
+      dates.map((dateISO) =>
+        transaction.get(
+          centerRef
+            .collection("vacations")
+            .where(
+              "startDateISO",
+              "<=",
+              dateISO
+            )
+            .where(
+              "endDateISO",
+              ">=",
+              dateISO
+            )
+            .orderBy(
+              "startDateISO",
+              "asc"
+            )
+            .orderBy(
+              "endDateISO",
+              "asc"
+            )
+        )
+      )
+    ),
+  ]);
+
+  const specialSchedules =
+    specialSnapshots.flatMap((snapshot) =>
+      snapshot.docs.map(
+        serializeAvailabilitySpecialSchedule
+      )
+    );
+
+  const appointments =
+    appointmentSnapshots.flatMap((snapshot) =>
+      snapshot.docs.map(
+        serializeAvailabilityAppointment
+      )
+    );
+
+  const vacationsById =
+    new Map<string, AvailabilityVacation>();
+
+  for (const snapshot of vacationSnapshots) {
+
+    const vacations = snapshot.docs.map(
+      serializeAvailabilityVacation
+    );
+
+    for (
+      let index = 1;
+      index < vacations.length;
+      index++
+    ) {
+      if (
+        vacations[index].startDateISO <=
+        vacations[index - 1].endDateISO
+      ) {
+        throw new HttpsError(
+          "failed-precondition",
+          "Existen periodos de vacaciones solapados."
+        );
+      }
+    }
+
+    snapshot.docs.forEach((document, index) => {
+      vacationsById.set(
+        document.id,
+        vacations[index]
+      );
+    });
+  }
+
+  return {
+    ...weeklySchedule,
+    specialSchedules,
+    appointments,
+    vacations: [...vacationsById.values()],
+  };
 }

@@ -2476,3 +2476,461 @@ test("Owner conserva indicadores generales con pacientes reales y de prueba", as
   assert.equal(result.occupancy.occupiedMinutes, 120);
   assert.equal(result.occupancy.percentage, 25);
 });
+
+
+// ==================================================
+// TESTS DE INICIO UNIFICADO V2
+// ==================================================
+
+const {
+  readAdminHomeSummaryV2,
+} = require("../lib/adminHome/adminHomeRepository.js");
+
+const {
+  readCenterAppointments,
+} = require("../lib/appointments/appointmentDetailsRepository.js");
+
+const {
+  Timestamp,
+} = require("firebase-admin/firestore");
+
+const HOME_V2_CREATED_AT = Timestamp.fromDate(
+  new Date("2026-12-01T09:00:00Z")
+);
+
+const HOME_V2_UPDATED_AT = Timestamp.fromDate(
+  new Date("2026-12-01T10:00:00Z")
+);
+
+function createHomeV2Appointment(overrides = {}) {
+
+  return {
+
+    clientId: "patient-001",
+    patientName: "Paciente privado",
+
+    serviceId: "service-001",
+    serviceName: "Fisioterapia",
+
+    priceCents: 5000,
+    currency: "EUR",
+
+    dateISO: "2026-12-07",
+    startTime: "09:00",
+    endTime: "10:00",
+
+    durationMinutes: 60,
+    timezone: "Europe/Madrid",
+
+    status: "confirmed",
+    source: "admin",
+
+    notes: "Observaciones privadas",
+
+    recurrenceId: null,
+    clinicalEpisodeId: null,
+    clinicalSessionId: null,
+    sessionPackageUsage: null,
+
+    deleted: false,
+    deletedAt: null,
+    deletedBy: null,
+
+    cancelledAt: null,
+    cancelledBy: null,
+
+    createdAt: HOME_V2_CREATED_AT,
+    createdBy: "owner-001",
+
+    updatedAt: HOME_V2_UPDATED_AT,
+    updatedBy: "owner-001",
+
+    ...overrides,
+  };
+}
+
+function createHomeV2Fixtures() {
+
+  return {
+
+    appointments: {
+
+      "today-001": createHomeV2Appointment({
+        patientName: "Paciente de prueba",
+      }),
+
+      "today-002": createHomeV2Appointment({
+        clientId: "patient-real",
+        patientName: "Paciente real privado",
+        notes: "Nota privada paciente real",
+        startTime: "10:00",
+        endTime: "11:00",
+      }),
+
+      "today-cancelled": createHomeV2Appointment({
+        startTime: "11:00",
+        endTime: "12:00",
+        status: "cancelled",
+        cancelledAt: HOME_V2_UPDATED_AT,
+        cancelledBy: "owner-001",
+      }),
+
+      "today-deleted": createHomeV2Appointment({
+        startTime: "12:00",
+        endTime: "13:00",
+        deleted: true,
+        deletedAt: HOME_V2_UPDATED_AT,
+        deletedBy: "owner-001",
+      }),
+
+      "upcoming-001": createHomeV2Appointment({
+        dateISO: "2026-12-08",
+      }),
+
+      "upcoming-002": createHomeV2Appointment({
+        dateISO: "2026-12-09",
+        clientId: "patient-real",
+        patientName: "Paciente real privado",
+      }),
+    },
+
+    options: {
+
+      collections: {
+
+        clients: {
+
+          "patient-001": createClient({
+            isTest: true,
+          }),
+
+          "patient-real": createClient({
+            isTest: false,
+          }),
+        },
+      },
+    },
+  };
+}
+
+function setupHomeV2() {
+
+  const fixtures = createHomeV2Fixtures();
+
+  return setup(
+    fixtures.appointments,
+    fixtures.options
+  );
+}
+
+function summaryV2(mock, role = "owner", now = NOW) {
+
+  return readAdminHomeSummaryV2(
+    mock.transaction,
+    mock.centerRef,
+    mock.centerSnapshot,
+    role,
+    now
+  );
+}
+
+test("Inicio V2 devuelve el resumen y las citas de hoy", async () => {
+
+  const mock = setupHomeV2();
+
+  const result = await summaryV2(mock);
+
+  assert.equal(result.success, true);
+  assert.equal(result.timezone, "Europe/Madrid");
+  assert.equal(result.dateISO, "2026-12-07");
+
+  assert.equal(result.center.name, "MA Fisioterapia");
+
+  assert.deepEqual(
+    result.todayAppointments.map((item) => item.id),
+    ["today-001", "today-002"]
+  );
+
+  assert.deepEqual(mock.writes, []);
+});
+
+test("Inicio V2 excluye citas canceladas y eliminadas", async () => {
+
+  const mock = setupHomeV2();
+
+  const result = await summaryV2(mock);
+
+  assert.ok(
+    result.todayAppointments.every(
+      (item) =>
+        item.deleted === false &&
+        item.status !== "cancelled"
+    )
+  );
+
+  assert.equal(
+    result.todayAppointments.some(
+      (item) => item.id === "today-cancelled"
+    ),
+    false
+  );
+
+  assert.equal(
+    result.todayAppointments.some(
+      (item) => item.id === "today-deleted"
+    ),
+    false
+  );
+});
+
+test("Inicio V2 developer solo recibe citas de prueba", async () => {
+
+  const mock = setupHomeV2();
+
+  const result = await summaryV2(
+    mock,
+    "developer"
+  );
+
+  assert.deepEqual(
+    result.todayAppointments.map((item) => item.id),
+    ["today-001"]
+  );
+
+  assert.deepEqual(
+    ids(result.upcoming),
+    ["upcoming-001"]
+  );
+
+  const serialized = JSON.stringify(result);
+
+  assert.equal(
+    serialized.includes("Paciente real privado"),
+    false
+  );
+
+  assert.equal(
+    serialized.includes("Nota privada paciente real"),
+    false
+  );
+});
+
+test("Inicio V2 conserva citas completas autorizadas", async () => {
+
+  const mock = setupHomeV2();
+
+  const result = await summaryV2(mock);
+
+  const appointment = result.todayAppointments[0];
+
+  assert.equal(appointment.visibility, "full");
+  assert.equal(appointment.clientId, "patient-001");
+  assert.equal(appointment.serviceId, "service-001");
+  assert.equal(appointment.durationMinutes, 60);
+  assert.equal(appointment.currency, "EUR");
+
+  assert.equal(typeof appointment.version, "string");
+
+  assert.ok(appointment.version.length > 0);
+});
+
+for (const role of ["owner", "developer"]) {
+
+  test(`Inicio V2 conserva el resumen original: ${role}`, async () => {
+
+    const legacyMock = setupHomeV2();
+    const unifiedMock = setupHomeV2();
+
+    const legacy = await summary(
+      legacyMock,
+      role
+    );
+
+    const unified = await summaryV2(
+      unifiedMock,
+      role
+    );
+
+    const {
+      todayAppointments,
+      ...unifiedSummary
+    } = unified;
+
+    assert.deepEqual(
+      unifiedSummary,
+      legacy
+    );
+
+    assert.ok(Array.isArray(todayAppointments));
+
+    assert.deepEqual(unifiedMock.writes, []);
+  });
+
+  test(`Inicio V2 conserva las citas autorizadas: ${role}`, async () => {
+
+    const legacyMock = setupHomeV2();
+    const unifiedMock = setupHomeV2();
+
+    const legacyAppointments =
+      await readCenterAppointments(
+        legacyMock.transaction,
+        legacyMock.centerRef,
+        role,
+        {
+          fromDateISO: "2026-12-07",
+          toDateISO: "2026-12-07",
+        }
+      );
+
+    const expected = legacyAppointments
+      .filter(
+        (item) =>
+          item.visibility === "full" &&
+          item.deleted === false &&
+          item.status !== "cancelled"
+      );
+
+    const unified = await summaryV2(
+      unifiedMock,
+      role
+    );
+
+    assert.deepEqual(
+      unified.todayAppointments,
+      expected
+    );
+  });
+
+  test(`Inicio V2 consulta las citas una vez por intervalo: ${role}`, async () => {
+
+    const mock = setupHomeV2();
+
+    await summaryV2(mock, role);
+
+    const appointmentReads = mock.reads.filter(
+      (read) =>
+        read.type === "query" &&
+        read.collection === "appointments"
+    );
+
+    // Una consulta de hoy y una de proximas citas.
+    assert.equal(appointmentReads.length, 2);
+
+    const specialReads = mock.reads.filter(
+      (read) =>
+        read.type === "query" &&
+        read.collection === "specialSchedules"
+    );
+
+    const vacationReads = mock.reads.filter(
+      (read) =>
+        read.type === "query" &&
+        read.collection === "vacations"
+    );
+
+    assert.equal(specialReads.length, 1);
+    assert.equal(vacationReads.length, 1);
+  });
+
+  test(`Inicio V2 reutiliza pacientes entre hoy y proximas citas: ${role}`, async () => {
+
+    const mock = setupHomeV2();
+
+    await summaryV2(mock, role);
+
+    const patientReads = mock.clientBatches.flat();
+
+    assert.equal(
+      patientReads.filter(
+        (id) => id === "patient-001"
+      ).length,
+      1
+    );
+
+    assert.equal(
+      patientReads.filter(
+        (id) => id === "patient-real"
+      ).length,
+      1
+    );
+
+    assert.equal(patientReads.length, 2);
+  });
+}
+
+test("Inicio V2 vacio no recupera pacientes", async () => {
+
+  const mock = setup();
+
+  const result = await summaryV2(mock);
+
+  assert.deepEqual(result.todayAppointments, []);
+  assert.deepEqual(result.upcoming.appointments, []);
+  assert.deepEqual(mock.clientBatches, []);
+  assert.deepEqual(mock.writes, []);
+});
+
+test("Inicio V2 rechaza roles no autorizados", async () => {
+
+  const mock = setupHomeV2();
+
+  await assert.rejects(
+    () => summaryV2(mock, "patient"),
+    DENIED
+  );
+
+  assert.deepEqual(mock.reads, []);
+});
+
+test("Inicio V2 rechaza una referencia temporal invalida", async () => {
+
+  const mock = setupHomeV2();
+
+  await assert.rejects(
+    () => summaryV2(
+      mock,
+      "owner",
+      new Date("invalid")
+    ),
+    PRECONDITION
+  );
+
+  assert.deepEqual(mock.reads, []);
+});
+
+test("Inicio V2 no reutiliza permisos entre peticiones", async () => {
+
+  const firstMock = setupHomeV2();
+
+  const first = await summaryV2(
+    firstMock,
+    "developer"
+  );
+
+  assert.equal(first.todayAppointments.length, 1);
+
+  const fixtures = createHomeV2Fixtures();
+
+  fixtures.options.collections.clients[
+    "patient-001"
+  ].isTest = false;
+
+  const secondMock = setup(
+    fixtures.appointments,
+    fixtures.options
+  );
+
+  const second = await summaryV2(
+    secondMock,
+    "developer"
+  );
+
+  assert.deepEqual(second.todayAppointments, []);
+  assert.deepEqual(second.upcoming.appointments, []);
+
+  assert.ok(
+    secondMock.clientBatches.flat().includes(
+      "patient-001"
+    )
+  );
+});

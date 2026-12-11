@@ -14,12 +14,22 @@ export const AVAILABILITY_LOCK_COLLECTION =
 export const AVAILABILITY_LOCK_DOCUMENT =
   "availability";
 
+export const AVAILABILITY_SYNC_COLLECTION =
+  "synchronization";
+
+export const AVAILABILITY_SYNC_DOCUMENT =
+  "availability";
+
 // ==================================================
 // TIPOS
 // ==================================================
 
 export interface CenterAvailabilityLock {
   ref: FirebaseFirestore.DocumentReference;
+
+  synchronizationRef:
+    FirebaseFirestore.DocumentReference;
+
   revision: number;
 }
 
@@ -33,6 +43,19 @@ export function getCenterAvailabilityLockRef(
   return centerRef
     .collection(AVAILABILITY_LOCK_COLLECTION)
     .doc(AVAILABILITY_LOCK_DOCUMENT);
+}
+
+// ==================================================
+// REFERENCIA DE SINCRONIZACION
+// ==================================================
+
+export function getCenterAvailabilitySyncRef(
+  centerRef: FirebaseFirestore.DocumentReference
+): FirebaseFirestore.DocumentReference {
+
+  return centerRef
+    .collection(AVAILABILITY_SYNC_COLLECTION)
+    .doc(AVAILABILITY_SYNC_DOCUMENT);
 }
 
 // ==================================================
@@ -109,6 +132,10 @@ export async function readCenterAvailabilityLock(
 
   return {
     ref,
+
+    synchronizationRef:
+      getCenterAvailabilitySyncRef(centerRef),
+
     revision,
   };
 }
@@ -149,18 +176,38 @@ export function updateCenterAvailabilityLock(
     );
   }
 
+  const nextRevision =
+    lock.revision + 1;
+
+  const timestamp =
+    FieldValue.serverTimestamp();
+
+  // Documento interno de control de concurrencia.
+
   transaction.set(
     lock.ref,
     {
-      revision: lock.revision + 1,
+      revision: nextRevision,
 
-      updatedAt:
-        FieldValue.serverTimestamp(),
+      updatedAt: timestamp,
 
       updatedBy: uid,
     },
     {
       merge: true,
+    }
+  );
+
+  // Documento ligero para sincronizar aplicaciones.
+  // No contiene identificadores de usuarios,
+  // pacientes, citas ni datos clinicos.
+
+  transaction.set(
+    lock.synchronizationRef,
+    {
+      revision: nextRevision,
+
+      updatedAt: timestamp,
     }
   );
 }

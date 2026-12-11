@@ -325,6 +325,12 @@ export function calculateDayAvailability(
 
   const slots: AvailabilitySlot[] = [];
 
+  const current =
+    getAppointmentCurrentDateTime(now);
+
+  const currentMinutes =
+    scheduleTimeToMinutes(current.time);
+
   for (const period of schedule.periods) {
     const periodStart =
       scheduleTimeToMinutes(period.start);
@@ -362,10 +368,10 @@ export function calculateDayAvailability(
       if (occupied) {
         status = "occupied";
       } else if (
-        isAppointmentSlotPast(
-          dateISO,
-          slot.startTime,
-          now
+        dateISO < current.dateISO ||
+        (
+          dateISO === current.dateISO &&
+          start <= currentMinutes
         )
       ) {
         status = "past";

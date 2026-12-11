@@ -27,11 +27,20 @@ echo "===== COMPILAR UTILIDADES FRONTEND ====="
   src/types/centerSchedules.ts \
   src/types/centerVacations.ts \
   src/utils/centerScheduleDates.ts \
+  src/utils/appointmentSlotClock.ts \
+  src/utils/centerClock.ts \
   src/utils/centerVacationDates.ts \
   src/utils/centerVacationValidation.ts \
   src/utils/appointmentCalendarAvailability.ts \
   src/types/centerAppointments.ts \
   src/types/adminHome.ts \
+  src/utils/adminHomeCache.ts \
+  src/utils/availabilityCacheInvalidation.ts \
+  src/utils/availabilityRevision.ts \
+  src/utils/availabilityReconnect.ts \
+  src/utils/sharedRequests.ts \
+  src/utils/adminAgendaCache.ts \
+  src/utils/adminAgendaValidation.ts \
   src/utils/adminHomeValidation.ts
 
 export VACATION_TEST_BUILD_DIR="$BUILD_DIR"

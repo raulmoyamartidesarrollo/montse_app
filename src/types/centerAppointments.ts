@@ -707,3 +707,19 @@ export interface GetPatientAppointmentsResponse {
 
   nextCursor: PatientAppointmentCursor | null;
 }
+
+
+// ==================================================
+// CONSULTA UNIFICADA DE AGENDA ADMINISTRATIVA
+// ==================================================
+
+export type GetAdminAgendaInput =
+  GetCenterAppointmentsInput;
+
+export interface GetAdminAgendaResponse {
+  success: true;
+
+  appointments: GetCenterAppointmentsResponse;
+
+  availability: GetCenterAvailabilityResponse;
+}

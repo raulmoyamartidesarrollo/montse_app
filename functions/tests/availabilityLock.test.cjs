@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 
 const {
   getCenterAvailabilityLockRef,
+  getCenterAvailabilitySyncRef,
   validateAvailabilityLockRevision,
   readCenterAvailabilityLock,
   updateCenterAvailabilityLock,
@@ -213,11 +214,18 @@ test('Crea la primera revisión del bloqueo', () => {
 
   updateCenterAvailabilityLock(
     transaction,
-    { ref, revision: 0 },
+    {
+      ref,
+      synchronizationRef:
+        getCenterAvailabilitySyncRef(
+          createCenterRef()
+        ),
+      revision: 0,
+    },
     'owner-test'
   );
 
-  assert.equal(transaction.writes.length, 1);
+  assert.equal(transaction.writes.length, 2);
 
   const write = transaction.writes[0];
 
@@ -237,7 +245,14 @@ test('Incrementa una revisión existente', () => {
 
   updateCenterAvailabilityLock(
     transaction,
-    { ref, revision: 25 },
+    {
+      ref,
+      synchronizationRef:
+        getCenterAvailabilitySyncRef(
+          createCenterRef()
+        ),
+      revision: 25,
+    },
     'owner-test'
   );
 
@@ -264,6 +279,10 @@ for (const revision of [
           ref: getCenterAvailabilityLockRef(
             createCenterRef()
           ),
+          synchronizationRef:
+            getCenterAvailabilitySyncRef(
+              createCenterRef()
+            ),
           revision,
         },
         'owner-test'
@@ -286,6 +305,10 @@ for (const uid of ['', '   ', null, undefined, 123]) {
           ref: getCenterAvailabilityLockRef(
             createCenterRef()
           ),
+          synchronizationRef:
+            getCenterAvailabilitySyncRef(
+              createCenterRef()
+            ),
           revision: 1,
         },
         uid
@@ -321,7 +344,7 @@ test('Lee e incrementa el bloqueo en la misma transacción', async () => {
   );
 
   assert.equal(transaction.reads.length, 1);
-  assert.equal(transaction.writes.length, 1);
+  assert.equal(transaction.writes.length, 2);
 
   assert.equal(
     transaction.writes[0].data.revision,

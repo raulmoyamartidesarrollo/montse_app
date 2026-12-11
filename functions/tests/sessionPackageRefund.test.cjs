@@ -452,7 +452,23 @@ for (const status of [
 
     assert.equal(
       mock.get(LOCK_PATH).revision,
-      originalLock
+      originalLock + 1
+    );
+
+    const synchronization = mock.get(
+      `${CENTER_PATH}/synchronization/availability`
+    );
+
+    assert.ok(synchronization);
+
+    assert.equal(
+      synchronization.revision,
+      originalLock + 1
+    );
+
+    assert.deepEqual(
+      Object.keys(synchronization).sort(),
+      ['revision', 'updatedAt']
     );
 
     const serialized = serializeAppointment(mock);
@@ -516,7 +532,26 @@ test('Reintentar una devolución no devuelve otra sesión', async (t) => {
 
   const first = await refund(mock, input);
 
+  const revisionAfterRefund =
+    mock.get(LOCK_PATH).revision;
+
+  const synchronizationAfterRefund = mock.get(
+    `${CENTER_PATH}/synchronization/availability`
+  );
+
   const second = await refund(mock, input);
+
+  assert.equal(
+    mock.get(LOCK_PATH).revision,
+    revisionAfterRefund
+  );
+
+  assert.deepEqual(
+    mock.get(
+      `${CENTER_PATH}/synchronization/availability`
+    ),
+    synchronizationAfterRefund
+  );
 
   assert.equal(first.alreadyRefunded, false);
   assert.equal(second.alreadyRefunded, true);

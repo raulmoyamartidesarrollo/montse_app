@@ -1,4 +1,12 @@
 import {
+  subscribeCenterClock,
+} from '../services/centerClock';
+
+import {
+  subscribeAvailabilityChanges,
+} from '../services/availabilitySynchronization';
+
+import {
   useCallback,
   useRef,
   useState,
@@ -11,20 +19,29 @@ import {
 } from '@react-navigation/native';
 
 import {
-  getAdminHome,
+  onAuthStateChanged,
+} from 'firebase/auth';
+
+import { auth } from '../lib/firebase';
+
+import {
+  loadAdminHome,
 } from '../services/adminHome';
 
 import type {
-  GetAdminHomeResponse,
+  GetAdminHomeV2Response,
 } from '../types/adminHome';
 
 import {
-  getCenterAppointments,
-} from '../services/centerAppointments';
+  getCenterTodayISO,
+} from '../utils/centerScheduleDates';
 
-import type {
-  FullCenterAppointment,
-} from '../types/centerAppointments';
+import {
+  readAdminHomeCache,
+  writeAdminHomeCache,
+  clearAdminHomeCache,
+  getAdminHomeCacheGeneration,
+} from '../utils/adminHomeCache';
 
 type LoadMode = 'initial' | 'refresh';
 
@@ -32,16 +49,15 @@ type LoadHandler = (
   mode: LoadMode
 ) => Promise<void>;
 
+interface HomeState {
+  uid: string;
+  response: GetAdminHomeV2Response;
+}
+
 export function useAdminHome() {
 
-  const [data, setData] =
-    useState<GetAdminHomeResponse | null>(null);
-
-  const [todayAppointments, setTodayAppointments] =
-    useState<FullCenterAppointment[]>([]);
-
-  const [todayAppointmentsError, setTodayAppointmentsError] =
-    useState<string | null>(null);
+  const [state, setState] =
+    useState<HomeState | null>(null);
 
   const [loading, setLoading] =
     useState(true);
@@ -60,12 +76,19 @@ export function useAdminHome() {
 
       let active = true;
       let requestId = 0;
+      let pending = false;
+      let reloadRequested = false;
+
+      let observedUid =
+        auth.currentUser?.uid ?? null;
 
       const canApplyResult = (
-        currentRequestId: number
+        currentRequestId: number,
+        uid: string
       ): boolean => (
         active &&
         currentRequestId === requestId &&
+        auth.currentUser?.uid === uid &&
         AppState.currentState === 'active'
       );
 
@@ -73,132 +96,247 @@ export function useAdminHome() {
         mode
       ) => {
 
+        const uid = auth.currentUser?.uid;
+
         if (
           !active ||
+          !uid ||
+          pending ||
           AppState.currentState !== 'active'
         ) {
           return;
         }
 
+        pending = true;
+
         const currentRequestId =
           ++requestId;
 
-        setError(null);
-        setData(null);
-        setTodayAppointments([]);
-        setTodayAppointmentsError(null);
+        const generation =
+          getAdminHomeCacheGeneration();
 
-        setLoading(mode === 'initial');
+        const cached =
+          readAdminHomeCache(
+            uid,
+            getCenterTodayISO()
+          );
+
+        setError(null);
+
+        if (cached) {
+
+          setState({
+            uid,
+            response: cached,
+          });
+
+          setLoading(false);
+
+        } else {
+
+          // Conservar los datos visibles de la misma
+          // sesion mientras se actualizan.
+
+          setState(previous => {
+
+            if (
+              previous?.uid === uid &&
+              previous.response.dateISO ===
+                getCenterTodayISO()
+            ) {
+              return previous;
+            }
+
+            return null;
+          });
+        }
         setRefreshing(mode === 'refresh');
 
         try {
 
           const response =
-            await getAdminHome();
+            await loadAdminHome();
 
-          if (!canApplyResult(currentRequestId)) {
+          if (!canApplyResult(currentRequestId, uid)) {
             return;
           }
 
-          setData(response);
+          if (response.dateISO !== getCenterTodayISO()) {
 
-          try {
+            reloadRequested = true;
 
-            const dailyResponse =
-              await getCenterAppointments({
-                fromDateISO: response.dateISO,
-                toDateISO: response.dateISO,
-              });
-
-            if (!canApplyResult(currentRequestId)) {
-              return;
-            }
-
-            const appointments =
-              dailyResponse.appointments
-                .filter(
-                  (appointment):
-                    appointment is FullCenterAppointment =>
-                      appointment.visibility === 'full' &&
-                      appointment.deleted === false &&
-                      appointment.status !== 'cancelled' &&
-                      appointment.dateISO === response.dateISO
-                )
-                .sort((first, second) =>
-                  first.startTime.localeCompare(
-                    second.startTime
-                  ) ||
-                  first.id.localeCompare(second.id)
-                );
-
-            setTodayAppointments(appointments);
-
-          } catch {
-
-            if (!canApplyResult(currentRequestId)) {
-              return;
-            }
-
-            setTodayAppointments([]);
-
-            setTodayAppointmentsError(
-              'No se han podido recuperar las citas de hoy.'
-            );
-          }
-
-        } catch {
-
-          if (!canApplyResult(currentRequestId)) {
             return;
           }
 
-          setData(null);
-          setTodayAppointments([]);
-          setTodayAppointmentsError(null);
+          if (
+            !writeAdminHomeCache(
+              uid,
+              response,
+              generation
+            )
+          ) {
+
+            reloadRequested = true;
+
+            return;
+          }
+
+          setState({
+            uid,
+            response,
+          });
+
+        } catch (cause) {
+
+          if (!canApplyResult(currentRequestId, uid)) {
+            return;
+          }
+
+          if (
+            generation !==
+              getAdminHomeCacheGeneration()
+          ) {
+
+            reloadRequested = true;
+
+            return;
+          }
+
+          const code =
+            (cause as { code?: string } | null)?.code;
+
+          const accessDenied =
+            code === 'functions/permission-denied' ||
+            code === 'functions/unauthenticated';
+
+          if (accessDenied) {
+            clearAdminHomeCache();
+            setState(null);
+          }
 
           setError(
-            'No se ha podido cargar el resumen de la clínica. Inténtalo de nuevo.'
+            'No se ha podido actualizar el resumen de la clínica. Inténtalo de nuevo.'
           );
 
         } finally {
 
-          if (canApplyResult(currentRequestId)) {
-            setLoading(false);
-            setRefreshing(false);
+          if (currentRequestId === requestId) {
+
+            pending = false;
+
+            if (canApplyResult(currentRequestId, uid)) {
+              if (reloadRequested) {
+
+                reloadRequested = false;
+
+                void load('initial');
+
+              } else {
+
+                setLoading(false);
+                setRefreshing(false);
+              }
+            }
           }
         }
       };
 
       loadRef.current = load;
 
+      // Actualizacion automatica cuando cambia
+      // la disponibilidad del centro.
+      const unsubscribeAvailability =
+        subscribeAvailabilityChanges((change) => {
+
+          if (
+            !active ||
+            change.uid !== auth.currentUser?.uid ||
+            AppState.currentState !== 'active'
+          ) {
+            return;
+          }
+
+          if (pending) {
+
+            reloadRequested = true;
+
+            return;
+          }
+
+          void load('initial');
+        });
+
+      const unsubscribeClock =
+        subscribeCenterClock((change) => {
+
+          if (
+            !active ||
+            !change.dayChanged ||
+            !auth.currentUser?.uid ||
+            AppState.currentState !== 'active'
+          ) {
+            return;
+          }
+
+          clearAdminHomeCache();
+
+          setState(null);
+          setLoading(true);
+
+          if (pending) {
+
+            reloadRequested = true;
+
+            return;
+          }
+
+          void load('initial');
+        });
+
+      const unsubscribeAuth =
+        onAuthStateChanged(auth, (user) => {
+
+          const nextUid = user?.uid ?? null;
+
+          if (nextUid === observedUid) {
+            return;
+          }
+
+          observedUid = nextUid;
+          requestId += 1;
+          pending = false;
+          reloadRequested = false;
+
+          clearAdminHomeCache();
+
+          setState(null);
+          setError(null);
+          setLoading(true);
+          setRefreshing(false);
+
+          if (nextUid) {
+            void load('initial');
+          }
+        });
+
       if (AppState.currentState === 'active') {
         void load('initial');
-      } else {
-        setData(null);
-        setTodayAppointments([]);
-        setTodayAppointmentsError(null);
-        setError(null);
-        setLoading(true);
-        setRefreshing(false);
       }
 
       const subscription =
         AppState.addEventListener(
           'change',
-          (state) => {
+          (appState) => {
 
-            if (state === 'active') {
+            if (appState === 'active') {
               void load('initial');
               return;
             }
 
             requestId += 1;
+            pending = false;
+            reloadRequested = false;
 
-            setData(null);
-            setTodayAppointments([]);
-            setTodayAppointmentsError(null);
-            setError(null);
-            setLoading(true);
             setRefreshing(false);
           }
         );
@@ -207,17 +345,16 @@ export function useAdminHome() {
 
         active = false;
         requestId += 1;
+        pending = false;
+        reloadRequested = false;
 
         loadRef.current = null;
 
         subscription.remove();
+        unsubscribeAuth();
+        unsubscribeAvailability();
+        unsubscribeClock();
 
-        setData(null);
-        setTodayAppointments([]);
-        setTodayAppointmentsError(null);
-        setError(null);
-        setLoading(true);
-        setRefreshing(false);
       };
 
     }, [])
@@ -231,10 +368,18 @@ export function useAdminHome() {
     void loadRef.current?.('initial');
   }, []);
 
+  const data =
+    state &&
+    state.uid === auth.currentUser?.uid &&
+    state.response.dateISO === getCenterTodayISO()
+      ? state.response
+      : null;
+
   return {
     data,
-    todayAppointments,
-    todayAppointmentsError,
+    todayAppointments:
+      data?.todayAppointments ?? [],
+    todayAppointmentsError: null,
     loading,
     refreshing,
     error,

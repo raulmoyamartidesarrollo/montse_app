@@ -29,6 +29,8 @@ export interface CenterVacation {
 
   updatedAt: string | null;
   updatedBy: string;
+
+  version: string;
 }
 
 // ==================================================
@@ -70,6 +72,7 @@ export interface CreateCenterVacationResponse {
 export interface UpdateCenterVacationInput
   extends CreateCenterVacationInput {
   vacationId: string;
+  expectedVersion: string;
 }
 
 export interface UpdateCenterVacationResponse {
@@ -133,4 +136,15 @@ export function createEmptyVacation(
     endDateISO: dateISO,
     reason: '',
   };
+}
+
+
+export interface GetCenterVacationByIdInput {
+  vacationId: string;
+}
+
+export interface GetCenterVacationByIdResponse {
+  success: boolean;
+  permissions: CenterSchedulePermissions;
+  vacation: CenterVacation | null;
 }
