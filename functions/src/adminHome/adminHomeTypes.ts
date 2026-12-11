@@ -1,3 +1,7 @@
+import type {
+  FullCenterAppointment,
+} from "../appointments/appointmentDetailsSerializer";
+
 import {
   SCHEDULE_TIMEZONE,
 } from "../schedules/weeklySchedule";
@@ -171,4 +175,15 @@ export interface GetAdminHomeResponse {
   metrics: AdminHomeMetrics;
 
   upcoming: AdminHomeUpcomingAppointments;
+}
+
+
+// ==================================================
+// RESPUESTA UNIFICADA DE INICIO
+// ==================================================
+
+export interface GetAdminHomeV2Response
+  extends GetAdminHomeResponse {
+
+  todayAppointments: FullCenterAppointment[];
 }

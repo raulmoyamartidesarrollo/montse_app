@@ -1,6 +1,11 @@
 import { HttpsError } from "firebase-functions/v2/https";
 
 import {
+  readCenterAvailabilityLock,
+  updateCenterAvailabilityLock,
+} from "../schedules/availabilityLock";
+
+import {
   FieldValue,
 } from "firebase-admin/firestore";
 
@@ -38,6 +43,12 @@ export async function refundAppointmentSessionPackage(
   // ------------------------------------------------
   // RECUPERAR CITA
   // ------------------------------------------------
+
+  const availabilityLock =
+    await readCenterAvailabilityLock(
+      transaction,
+      centerRef
+    );
 
   const appointmentRef = centerRef
     .collection("appointments")
@@ -217,6 +228,12 @@ export async function refundAppointmentSessionPackage(
     updatedAt: timestamp,
     updatedBy: uid,
   });
+
+  updateCenterAvailabilityLock(
+    transaction,
+    availabilityLock,
+    uid
+  );
 
   // ------------------------------------------------
   // RESPUESTA

@@ -1,3 +1,12 @@
+import type {
+  GetCenterVacationByIdInput,
+  GetCenterVacationByIdResponse,
+} from '../types/centerVacations';
+
+import {
+  isValidScheduleDocumentVersion,
+} from '../utils/scheduleDocumentVersion';
+
 import { httpsCallable } from 'firebase/functions';
 
 import { functions } from '../lib/firebase';
@@ -149,7 +158,8 @@ function isValidCenterVacation(
     typeof value.updatedBy === 'string' &&
     value.updatedBy.trim().length > 0 &&
     isValidAuditTimestamp(value.createdAt) &&
-    isValidAuditTimestamp(value.updatedAt)
+    isValidAuditTimestamp(value.updatedAt) &&
+    isValidScheduleDocumentVersion(value.version)
   );
 }
 
@@ -444,4 +454,76 @@ export async function deleteCenterVacation(
       'No se han podido eliminar las vacaciones.'
     );
   }
+}
+
+
+// ==================================================
+// RECUPERAR VACACIONES POR IDENTIFICADOR
+// ==================================================
+
+const getCenterVacationByIdCallable = httpsCallable<
+  GetCenterVacationByIdInput,
+  GetCenterVacationByIdResponse
+>(
+  functions,
+  'getCenterVacationById'
+);
+
+export async function getCenterVacationById(
+  vacationId: string
+): Promise<GetCenterVacationByIdResponse> {
+  if (!isValidVacationId(vacationId)) {
+    throw new Error(
+      'El identificador de vacaciones no es válido.'
+    );
+  }
+
+  const response =
+    await getCenterVacationByIdCallable({
+      vacationId,
+    });
+
+  const data = response.data;
+
+  if (
+    !isRecord(data) ||
+    data.success !== true ||
+    !isRecord(data.permissions) ||
+    typeof data.permissions.canWriteSchedules !== 'boolean' ||
+    typeof data.permissions.canReadPrivateReasons !== 'boolean' ||
+    (
+      data.vacation !== null &&
+      (
+        !isValidCenterVacation(data.vacation) ||
+        data.vacation.id !== vacationId
+      )
+    )
+  ) {
+    throw new Error(
+      'La respuesta de vacaciones no es válida.'
+    );
+  }
+
+  return {
+    success: true,
+
+    permissions: {
+      canWriteSchedules:
+        data.permissions.canWriteSchedules,
+
+      canReadPrivateReasons:
+        data.permissions.canReadPrivateReasons,
+    },
+
+    vacation: data.vacation === null
+      ? null
+      : {
+          ...data.vacation,
+
+          reason:
+            data.permissions.canReadPrivateReasons
+              ? data.vacation.reason
+              : 'Vacaciones',
+        },
+  };
 }

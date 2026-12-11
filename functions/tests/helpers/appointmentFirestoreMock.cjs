@@ -467,6 +467,13 @@ function createFirestoreMock(options = {}) {
             return false;
           }
 
+          if (operator === 'in') {
+            assert.ok(Array.isArray(expected));
+            assert.ok(expected.length >= 1);
+            assert.ok(expected.length <= 30);
+            return expected.includes(actual);
+          }
+
           if (operator === '>=') {
             return actual >= expected;
           }

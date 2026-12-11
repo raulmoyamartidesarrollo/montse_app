@@ -1,3 +1,9 @@
+import {
+  useAvailabilityAutoRefresh,
+} from '../../hooks/useAvailabilityAutoRefresh';
+
+import { auth } from '../../lib/firebase';
+
 import React, {
   useEffect,
   useMemo,
@@ -100,6 +106,9 @@ function getSaveErrorMessage(
     case 'functions/already-exists':
       return 'Ya existe un horario especial para esta fecha. Puedes editarlo desde el listado.';
 
+    case 'functions/aborted':
+      return 'Este registro ha cambiado desde otro dispositivo. Vuelve al listado y abre el registro actualizado antes de guardar.';
+
     case 'functions/not-found':
       return 'Este horario especial ya no existe. Vuelve al listado para actualizar los datos.';
 
@@ -178,6 +187,16 @@ export default function CenterSpecialScheduleFormScreen({
   const [saveError, setSaveError] =
     useState<string | null>(null);
 
+  const originalVersionRef =
+    useRef<string | null>(null);
+
+  const [versionConflict, setVersionConflict] =
+    useState<string | null>(null);
+
+  const versionConflictRef = useRef(false);
+
+  const checkingPermissionsRef = useRef(false);
+
   const savingRef = useRef(false);
   const savedRef = useRef(false);
   const mountedRef = useRef(false);
@@ -201,6 +220,8 @@ export default function CenterSpecialScheduleFormScreen({
   function invalidatePermissions() {
     permissionRequestIdRef.current += 1;
 
+    checkingPermissionsRef.current = false;
+
     permissionsVerifiedRef.current = false;
 
     setPermissionsVerified(false);
@@ -215,6 +236,12 @@ export default function CenterSpecialScheduleFormScreen({
 
   function clearPrivateDraft() {
     initializedRef.current = false;
+
+    originalVersionRef.current = null;
+
+    versionConflictRef.current = false;
+
+    setVersionConflict(null);
 
     setOriginal(
       createEmptySpecialSchedule(initialDateISO)
@@ -245,6 +272,10 @@ export default function CenterSpecialScheduleFormScreen({
 
     const requestId =
       permissionRequestIdRef.current;
+
+    const requestUid = auth.currentUser?.uid;
+
+    checkingPermissionsRef.current = true;
 
     setPermissionError(null);
 
@@ -283,6 +314,7 @@ export default function CenterSpecialScheduleFormScreen({
       if (
         !mountedRef.current ||
         !navigation.isFocused() ||
+        auth.currentUser?.uid !== requestUid ||
         requestId !== permissionRequestIdRef.current
       ) {
         return;
@@ -302,16 +334,47 @@ export default function CenterSpecialScheduleFormScreen({
       }
 
       if (isEditing && !result.schedule) {
-        clearPrivateDraft();
+        versionConflictRef.current = true;
 
-        setPermissionError(
-          'Este horario especial ya no existe. Vuelve al listado para actualizar los datos.'
+        setVersionConflict(
+          'Este horario especial ha sido eliminado. Vuelve al listado para actualizar los datos.'
         );
+
+        permissionsVerifiedRef.current = true;
+
+        setPermissionsVerified(true);
 
         return;
       }
 
-      if (!initializedRef.current) {
+      const localChanges =
+        draft.dateISO !== original.dateISO ||
+        draft.reason !== original.reason ||
+        draft.closed !== original.closed ||
+        JSON.stringify(draft.periods) !==
+          JSON.stringify(original.periods);
+
+      const remoteChanged =
+        isEditing &&
+        initializedRef.current &&
+        Boolean(result.schedule) &&
+        result.schedule?.version !==
+          originalVersionRef.current;
+
+      if (remoteChanged && localChanges) {
+        versionConflictRef.current = true;
+
+        setVersionConflict(
+          'Este horario ha cambiado desde otro dispositivo. Se han conservado tus cambios. Vuelve a abrir el registro antes de guardar.'
+        );
+      } else if (
+        !initializedRef.current ||
+        remoteChanged
+      ) {
+        versionConflictRef.current = false;
+
+        setVersionConflict(null);
+
         const initial =
           isEditing && result.schedule
             ? {
@@ -333,6 +396,9 @@ export default function CenterSpecialScheduleFormScreen({
           ...cloneDailySchedule(initial),
         });
 
+        originalVersionRef.current =
+          result.schedule?.version ?? null;
+
         initializedRef.current = true;
       }
 
@@ -348,7 +414,20 @@ export default function CenterSpecialScheduleFormScreen({
         return;
       }
 
-      clearPrivateDraft();
+      const code =
+        typeof error === 'object' &&
+        error !== null &&
+        'code' in error
+          ? String(error.code)
+          : '';
+
+      if (
+        code === 'functions/permission-denied' ||
+        code === 'functions/unauthenticated' ||
+        auth.currentUser?.uid !== requestUid
+      ) {
+        clearPrivateDraft();
+      }
 
       setPermissionError(
         'No se han podido verificar los permisos del formulario. Comprueba tu conexión y vuelve a intentarlo.'
@@ -359,10 +438,29 @@ export default function CenterSpecialScheduleFormScreen({
         mountedRef.current &&
         requestId === permissionRequestIdRef.current
       ) {
+        checkingPermissionsRef.current = false;
+
         setCheckingPermissions(false);
       }
     }
   }
+
+  useAvailabilityAutoRefresh({
+    isBusy: () =>
+      savingRef.current ||
+      checkingPermissionsRef.current ||
+      discarding,
+
+    onRefresh: async () => {
+      if (
+        mountedRef.current &&
+        navigation.isFocused() &&
+        !savedRef.current
+      ) {
+        await refreshPermissions();
+      }
+    },
+  });
 
   useSchedulePermissionRefresh({
     onRefresh: refreshPermissions,
@@ -405,6 +503,7 @@ export default function CenterSpecialScheduleFormScreen({
 
   const canSave =
     !disabled &&
+    !versionConflict &&
     dateIsValid &&
     reasonIsValid &&
     validation.isValid &&
@@ -579,6 +678,7 @@ export default function CenterSpecialScheduleFormScreen({
   async function handleSave() {
     if (
       !canSave ||
+      versionConflictRef.current ||
       !canInteract()
     ) {
       return;
@@ -608,9 +708,16 @@ export default function CenterSpecialScheduleFormScreen({
 
     try {
       if (isEditing) {
-        await updateCenterSpecialSchedule(
-          payload
-        );
+        if (!originalVersionRef.current) {
+          throw new Error(
+            'No se ha podido verificar la versión del horario.'
+          );
+        }
+
+        await updateCenterSpecialSchedule({
+          ...payload,
+          expectedVersion: originalVersionRef.current,
+        });
       } else {
         await createCenterSpecialSchedule(
           payload
@@ -874,7 +981,7 @@ export default function CenterSpecialScheduleFormScreen({
             },
           ]}
         >
-          {!!saveError && (
+          {!!(versionConflict || saveError) && (
             <View
               style={styles.errorCard}
               accessibilityLiveRegion="polite"
@@ -886,7 +993,7 @@ export default function CenterSpecialScheduleFormScreen({
               />
 
               <Text style={styles.errorText}>
-                {saveError}
+                {versionConflict || saveError}
               </Text>
             </View>
           )}

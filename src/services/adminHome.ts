@@ -1,3 +1,13 @@
+import {
+  getCenterAppointments,
+} from './centerAppointments';
+
+import type {
+  FullCenterAppointment,
+} from '../types/centerAppointments';
+
+import { measurePerformance } from '../utils/performanceMonitor';
+
 // ==================================================
 // SERVICIO DE INICIO ADMINISTRATIVO
 // ==================================================
@@ -13,10 +23,12 @@ import {
 import type {
   GetAdminHomeInput,
   GetAdminHomeResponse,
+  GetAdminHomeV2Response,
 } from '../types/adminHome';
 
 import {
   validateAdminHomeResponse,
+  validateAdminHomeV2Response,
 } from '../utils/adminHomeValidation';
 
 // ==================================================
@@ -58,9 +70,97 @@ export async function getAdminHome():
   Promise<GetAdminHomeResponse> {
 
   const response =
-    await getAdminHomeCallable({});
+    await measurePerformance(
+      'getAdminHome',
+      () => getAdminHomeCallable({})
+    );
 
   return validateAdminHomeResponse(
     response.data
   );
+}
+
+
+// ==================================================
+// CLOUD FUNCTION UNIFICADA DE INICIO
+// ==================================================
+
+const getAdminHomeV2Callable = httpsCallable<
+  GetAdminHomeInput,
+  unknown
+>(
+  functions,
+  'getAdminHomeV2'
+);
+
+// ==================================================
+// RECUPERAR INICIO EN UNA UNICA PETICION
+// ==================================================
+
+export async function getAdminHomeV2():
+  Promise<GetAdminHomeV2Response> {
+
+  const response =
+    await measurePerformance(
+      'getAdminHomeV2',
+      () => getAdminHomeV2Callable({})
+    );
+
+  return validateAdminHomeV2Response(
+    response.data
+  );
+}
+
+
+// ==================================================
+// SERVICIO DE TRANSICION A INICIO V2
+// ==================================================
+
+// Activar despues de desplegar getAdminHomeV2.
+const USE_UNIFIED_ADMIN_HOME = true;
+
+export async function loadAdminHome():
+  Promise<GetAdminHomeV2Response> {
+
+  if (USE_UNIFIED_ADMIN_HOME) {
+    return getAdminHomeV2();
+  }
+
+  const summary = await getAdminHome();
+
+  const dailyResponse =
+    await getCenterAppointments({
+      fromDateISO: summary.dateISO,
+      toDateISO: summary.dateISO,
+    });
+
+  const todayAppointments =
+    dailyResponse.appointments
+      .filter(
+        (appointment):
+          appointment is FullCenterAppointment =>
+            appointment.visibility === 'full' &&
+            appointment.deleted === false &&
+            appointment.status !== 'cancelled' &&
+            appointment.dateISO === summary.dateISO
+      )
+      .sort((first, second) => {
+
+        if (first.startTime !== second.startTime) {
+          return first.startTime < second.startTime
+            ? -1
+            : 1;
+        }
+
+        if (first.id === second.id) {
+          return 0;
+        }
+
+        return first.id < second.id ? -1 : 1;
+      });
+
+  return {
+    ...summary,
+    todayAppointments,
+  };
 }

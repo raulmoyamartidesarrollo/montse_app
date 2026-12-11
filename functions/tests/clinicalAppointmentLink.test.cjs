@@ -346,7 +346,7 @@ for (const status of [
 
     assert.equal(
       context.mock.transactions[0].writes.length,
-      4
+      6
     );
 
     const audit =
@@ -680,7 +680,7 @@ test("Eliminar sesion desvincula la cita atomicamente", async () => {
   const transaction =
     context.mock.transactions.at(-1);
 
-  assert.equal(transaction.writes.length, 4);
+  assert.equal(transaction.writes.length, 6);
 
   const audit =
     transaction.writes.filter((write) =>
@@ -1541,7 +1541,7 @@ test("Idempotencia: registra operacion atomica", async () => {
 
   assert.equal(
     context.mock.transactions[0].writes.length,
-    5
+    7
   );
 
   for (const field of [
@@ -1620,7 +1620,30 @@ test("Idempotencia: multiples reintentos sin escrituras", async () => {
       0
     );
 
-  assert.equal(totalWrites, 5);
+  assert.equal(totalWrites, 7);
+
+  const lock = context.mock.get(
+    'centers/montse-main/scheduleLocks/availability'
+  );
+
+  const synchronization = context.mock.get(
+    'centers/montse-main/synchronization/availability'
+  );
+
+  assert.ok(lock);
+  assert.ok(synchronization);
+
+  assert.equal(lock.revision, 1);
+
+  assert.equal(
+    synchronization.revision,
+    lock.revision
+  );
+
+  assert.deepEqual(
+    Object.keys(synchronization).sort(),
+    ['revision', 'updatedAt']
+  );
 });
 
 test("Idempotencia: conserva cita y sesion originales", async () => {

@@ -1,3 +1,20 @@
+import {
+  subscribeCenterClock,
+} from '../../../services/centerClock';
+
+import {
+  isAppointmentSlotExpired,
+  filterCurrentAppointmentSlots,
+} from '../../../utils/appointmentSlotClock';
+
+import {
+  subscribeAvailabilityChanges,
+} from '../../../services/availabilitySynchronization';
+
+import {
+  auth as synchronizationAuth,
+} from '../../../lib/firebase';
+
 import type { QuickAppointmentPatientInput } from '../../../types/centerAppointments';
 
 import React, {
@@ -159,13 +176,22 @@ export default function CreateAppointmentModal({
 
   const insets = useSafeAreaInsets();
 
-  const todayISO = getCenterTodayISO();
+  const [clockNow, setClockNow] =
+    useState(() => new Date());
+
+  const todayISO = getCenterTodayISO(clockNow);
 
   const maximumDateISO =
     addDaysToDateISO(todayISO, 365);
 
   const mountedRef = useRef(true);
   const operationRef = useRef(false);
+
+  const availabilityRefreshPendingRef =
+    useRef(false);
+
+  const availabilityGenerationRef = useRef(0);
+  const availabilityLoadingRef = useRef(true);
 
   const pendingRequestRef =
     useRef<CreateCenterAppointmentInput | null>(null);
@@ -288,6 +314,104 @@ export default function CreateAppointmentModal({
 
   const [uncertainSave, setUncertainSave] =
     useState(false);
+
+  // ==================================================
+  // SINCRONIZACION DE DISPONIBILIDAD
+  // ==================================================
+
+  useEffect(() => {
+
+    const unsubscribe =
+      subscribeAvailabilityChanges((change) => {
+
+        if (
+          !mountedRef.current ||
+          change.uid !==
+            synchronizationAuth.currentUser?.uid
+        ) {
+          return;
+        }
+
+        availabilityGenerationRef.current += 1;
+
+        availabilityLoadingRef.current = true;
+
+        availabilityRefreshPendingRef.current = true;
+
+        // No modificar una operacion en curso.
+        // Tampoco perder una peticion cuyo resultado
+        // pueda haber quedado pendiente de confirmar.
+
+        if (
+          operationRef.current ||
+          uncertainSave ||
+          pendingRequestRef.current !== null
+        ) {
+          return;
+        }
+
+        availabilityRefreshPendingRef.current = false;
+
+        if (preview) {
+
+          setPreview(null);
+
+          setError(
+            'La disponibilidad ha cambiado. Comprueba de nuevo los horarios antes de confirmar.'
+          );
+        }
+
+        setLoadingSlots(true);
+
+        setSlotVersion(
+          previous => previous + 1
+        );
+      });
+
+    return unsubscribe;
+
+  }, [
+    preview,
+    uncertainSave,
+  ]);
+
+  // Procesar cambios recibidos mientras habia
+  // una operacion en curso.
+
+  useEffect(() => {
+
+    if (
+      !availabilityRefreshPendingRef.current ||
+      operationRef.current ||
+      busy ||
+      uncertainSave ||
+      pendingRequestRef.current !== null
+    ) {
+      return;
+    }
+
+    availabilityRefreshPendingRef.current = false;
+
+    if (preview) {
+
+      setPreview(null);
+
+      setError(
+        'La disponibilidad ha cambiado. Comprueba de nuevo los horarios antes de confirmar.'
+      );
+    }
+
+    setLoadingSlots(true);
+
+    setSlotVersion(
+      previous => previous + 1
+    );
+
+  }, [
+    busy,
+    preview,
+    uncertainSave,
+  ]);
 
   // ==================================================
   // CICLO DE VIDA
@@ -556,6 +680,17 @@ export default function CreateAppointmentModal({
 
     let active = true;
 
+    const generation =
+      ++availabilityGenerationRef.current;
+
+    availabilityLoadingRef.current = true;
+
+    const isCurrentRequest = () => (
+      active &&
+      mountedRef.current &&
+      generation === availabilityGenerationRef.current
+    );
+
     setLoadingSlots(true);
     setSlots([]);
     setSlotsDateISO('');
@@ -567,7 +702,7 @@ export default function CreateAppointmentModal({
     })
       .then((response) => {
 
-        if (!active) {
+        if (!isCurrentRequest()) {
           return;
         }
 
@@ -601,7 +736,7 @@ export default function CreateAppointmentModal({
       })
       .catch((availabilityError) => {
 
-        if (active) {
+        if (isCurrentRequest()) {
           setSlotError(
             getErrorMessage(
               availabilityError,
@@ -613,7 +748,8 @@ export default function CreateAppointmentModal({
       })
       .finally(() => {
 
-        if (active) {
+        if (isCurrentRequest()) {
+          availabilityLoadingRef.current = false;
           setLoadingSlots(false);
         }
 
@@ -656,9 +792,91 @@ export default function CreateAppointmentModal({
 
   }, [services, search]);
 
-  const selectedSlot = slots.find(
+  const originalSlot =
+    undefined;
+
+  const currentSlots = useMemo(
+    () => filterCurrentAppointmentSlots(
+      slots,
+      dateISO,
+      clockNow,
+      originalSlot
+    ),
+    [slots, dateISO, clockNow, originalSlot]
+  );
+
+  const selectedSlot = currentSlots.find(
     (slot) => slot.startTime === startTime
   );
+
+  // Un unico reloj compartido.
+  // No realizar consultas a Firebase cada minuto.
+  useEffect(() => {
+
+    setClockNow(new Date());
+
+    return subscribeCenterClock(() => {
+      setClockNow(new Date());
+    });
+
+  }, []);
+
+  // Invalidar horarios y previsualizaciones vencidos.
+  // No interrumpir operaciones ni reintentos inciertos.
+  useEffect(() => {
+
+    if (
+      operationRef.current ||
+      busy ||
+      uncertainSave ||
+      pendingRequestRef.current !== null
+    ) {
+      return;
+    }
+
+    if (
+      startTime &&
+      !false &&
+      isAppointmentSlotExpired(
+        dateISO,
+        startTime,
+        clockNow
+      )
+    ) {
+
+      setStartTime('');
+
+      setError(
+        'El horario seleccionado ya ha pasado. Selecciona otro horario.'
+      );
+    }
+
+    if (
+      preview &&
+      !false &&
+      isAppointmentSlotExpired(
+        preview.input.dateISO,
+        preview.input.startTime,
+        clockNow
+      )
+    ) {
+
+      setPreview(null);
+
+      setError(
+        'La previsualizacion ha caducado. Comprueba nuevamente la disponibilidad.'
+      );
+    }
+
+  }, [
+    clockNow,
+    dateISO,
+    startTime,
+    busy,
+    uncertainSave,
+    preview,
+  ]);
+
 
   const canPreview =
     !loading &&
@@ -780,7 +998,13 @@ export default function CreateAppointmentModal({
 
     if (
       !canPreview ||
-      operationRef.current
+      operationRef.current ||
+      availabilityRefreshPendingRef.current ||
+      availabilityLoadingRef.current ||
+      isAppointmentSlotExpired(
+        dateISO,
+        startTime
+      )
     ) {
       return;
     }
@@ -920,7 +1144,21 @@ export default function CreateAppointmentModal({
     if (
       !preview ||
       operationRef.current ||
-      preview.response.summary.available === 0
+      preview.response.summary.available === 0 ||
+      (
+        pendingRequestRef.current === null &&
+        (
+          availabilityRefreshPendingRef.current ||
+      availabilityLoadingRef.current ||
+          (
+            !false &&
+            isAppointmentSlotExpired(
+              preview.input.dateISO,
+              preview.input.startTime
+            )
+          )
+        )
+      )
     ) {
       return;
     }
@@ -1720,11 +1958,11 @@ export default function CreateAppointmentModal({
 
           </View>
 
-        ) : slots.length > 0 ? (
+        ) : currentSlots.length > 0 ? (
 
           <View style={styles.chips}>
 
-            {slots.map((slot) => (
+            {currentSlots.map((slot) => (
 
               <Chip
                 key={slot.startTime}

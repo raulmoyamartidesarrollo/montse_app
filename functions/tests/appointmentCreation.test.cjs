@@ -333,6 +333,14 @@ function createFirestoreMock(options = {}) {
             return false;
           }
 
+          if (operator === 'in') {
+            assert.ok(Array.isArray(expected));
+            assert.ok(expected.length >= 1);
+            assert.ok(expected.length <= 30);
+
+            return expected.includes(actual);
+          }
+
           if (operator === '>=') {
             return actual >= expected;
           }
@@ -1825,7 +1833,7 @@ test('La cita, operación y bloqueo se escriben en la misma transacción', async
   const writes =
     mock.transactions[0].writes;
 
-  assert.equal(writes.length, 3);
+  assert.equal(writes.length, 4);
 
   assert.match(
     writes[0].ref.path,
@@ -1846,4 +1854,70 @@ test('La cita, operación y bloqueo se escriben en la misma transacción', async
     writes[2].options,
     { merge: true }
   );
+});
+
+
+// ==================================================
+// TESTS DE OPTIMIZACION DE LECTURAS
+// ==================================================
+
+test('Rendimiento: consulta el paciente una sola vez', async (t) => {
+
+  const mock = createFirestoreMock();
+
+  const result = await create(t, mock);
+
+  assert.equal(result.success, true);
+
+  const patientReads =
+    mock.transactions.at(-1).reads.filter(
+      path => path.startsWith(
+        `${CENTER_PATH}/clients/`
+      )
+    );
+
+  assert.equal(patientReads.length, 1);
+});
+
+test('Rendimiento: consulta el paciente inactivo una sola vez', async (t) => {
+
+  const mock = createFirestoreMock({
+    client: {
+      status: 'inactive',
+    },
+  });
+
+  await assert.rejects(
+    () => create(t, mock),
+    PRECONDITION
+  );
+
+  const patientReads =
+    mock.transactions.at(-1).reads.filter(
+      path => path.startsWith(
+        `${CENTER_PATH}/clients/`
+      )
+    );
+
+  assert.equal(patientReads.length, 1);
+
+  assertNoWrites(mock);
+});
+
+test('Rendimiento: consulta el servicio una sola vez', async (t) => {
+
+  const mock = createFirestoreMock();
+
+  const result = await create(t, mock);
+
+  assert.equal(result.success, true);
+
+  const serviceReads =
+    mock.transactions.at(-1).reads.filter(
+      path => path.startsWith(
+        `${CENTER_PATH}/services/`
+      )
+    );
+
+  assert.equal(serviceReads.length, 1);
 });

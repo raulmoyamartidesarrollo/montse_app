@@ -225,6 +225,14 @@ function createFirestoreMock(options = {}) {
             return false;
           }
 
+          if (operator === 'in') {
+            assert.ok(Array.isArray(value));
+            assert.ok(value.length >= 1);
+            assert.ok(value.length <= 30);
+
+            return value.includes(actual);
+          }
+
           if (operator === '>=') {
             return actual >= value;
           }
@@ -1101,5 +1109,237 @@ test('Propaga errores de lectura de Firestore', async () => {
       })
     ),
     /Error de lectura simulado/
+  );
+});
+
+
+// ==================================================
+// TESTS DE RENDIMIENTO DE CONSULTAS AGRUPADAS
+// ==================================================
+
+for (const count of [1, 4, 12, 30, 31, 52]) {
+
+  test(`Rendimiento agrupado: ${count} fechas`, async () => {
+
+    const mock = createFirestoreMock();
+
+    const overrides = count === 1
+      ? {}
+      : {
+          recurrence: {
+            intervalWeeks: 1,
+            end: {
+              type: 'count',
+              count,
+            },
+          },
+        };
+
+    const result = await preview(
+      mock,
+      overrides
+    );
+
+    assert.equal(
+      result.summary.total,
+      count
+    );
+
+    assert.equal(
+      result.summary.available,
+      count
+    );
+
+    assert.equal(
+      result.summary.conflicts,
+      0
+    );
+
+    const batches = Math.ceil(count / 30);
+
+    const countReads = (collection) =>
+      mock.reads.filter(
+        (name) => name === collection
+      ).length;
+
+    assert.equal(
+      countReads('appointments'),
+      batches
+    );
+
+    assert.equal(
+      countReads('specialSchedules'),
+      batches
+    );
+
+    assert.equal(
+      countReads('vacations'),
+      count
+    );
+
+    assert.equal(
+      countReads('clients'),
+      1
+    );
+
+    assert.equal(
+      countReads('services'),
+      1
+    );
+
+    assert.equal(
+      mock.reads.length,
+      count + batches * 2 + 2
+    );
+  });
+}
+
+test('Rendimiento agrupado: conserva el orden de 52 fechas', async () => {
+
+  const result = await preview(
+    createFirestoreMock(),
+    {
+      recurrence: {
+        intervalWeeks: 1,
+        end: {
+          type: 'count',
+          count: 52,
+        },
+      },
+    }
+  );
+
+  const dates = result.occurrences.map(
+    (item) => item.dateISO
+  );
+
+  assert.equal(dates.length, 52);
+
+  assert.equal(
+    new Set(dates).size,
+    52
+  );
+
+  assert.deepEqual(
+    dates,
+    [...dates].sort()
+  );
+
+  for (let index = 1; index < dates.length; index++) {
+
+    assert.equal(
+      (
+        Date.parse(dates[index]) -
+        Date.parse(dates[index - 1])
+      ) / 86400000,
+      7
+    );
+  }
+});
+
+test('Rendimiento agrupado: detecta conflictos en ambos bloques', async () => {
+
+  const overrides = {
+    recurrence: {
+      intervalWeeks: 1,
+      end: {
+        type: 'count',
+        count: 52,
+      },
+    },
+  };
+
+  const baseline = await preview(
+    createFirestoreMock(),
+    overrides
+  );
+
+  const firstConflict =
+    baseline.occurrences[0].dateISO;
+
+  const secondConflict =
+    baseline.occurrences[30].dateISO;
+
+  const mock = createFirestoreMock({
+    collections: {
+      appointments: [
+        createSnapshot(
+          'conflict-first-batch',
+          createAppointment({
+            dateISO: firstConflict,
+          })
+        ),
+        createSnapshot(
+          'conflict-second-batch',
+          createAppointment({
+            dateISO: secondConflict,
+          })
+        ),
+      ],
+    },
+  });
+
+  const result = await preview(
+    mock,
+    overrides
+  );
+
+  assert.equal(
+    result.occurrences[0].status,
+    'occupied'
+  );
+
+  assert.equal(
+    result.occurrences[30].status,
+    'occupied'
+  );
+
+  assert.deepEqual(
+    result.summary,
+    {
+      total: 52,
+      available: 50,
+      conflicts: 2,
+      allAvailable: false,
+    }
+  );
+});
+
+test('Rendimiento agrupado: ignora citas de fechas intermedias', async () => {
+
+  const mock = createFirestoreMock({
+    collections: {
+      appointments: [
+        createSnapshot(
+          'intermediate-appointment',
+          createAppointment({
+            dateISO: '2026-12-08',
+          })
+        ),
+      ],
+    },
+  });
+
+  const result = await preview(
+    mock,
+    {
+      recurrence: {
+        intervalWeeks: 1,
+        end: {
+          type: 'count',
+          count: 3,
+        },
+      },
+    }
+  );
+
+  assert.equal(
+    result.summary.available,
+    3
+  );
+
+  assert.equal(
+    result.summary.conflicts,
+    0
   );
 });

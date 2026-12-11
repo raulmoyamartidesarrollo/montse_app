@@ -146,7 +146,130 @@ function setup(data, error = null) {
   };
 
   function mockRequire(name) {
+
+    if (name === "../utils/performanceMonitor") {
+
+      const monitorSource = fs.readFileSync(
+        path.resolve(
+          __dirname,
+          "../src/utils/performanceMonitor.ts"
+        ),
+        "utf8"
+      );
+
+      const monitorCompiled = ts.transpileModule(
+        monitorSource,
+        {
+          compilerOptions: {
+            target: ts.ScriptTarget.ES2022,
+            module: ts.ModuleKind.CommonJS,
+          },
+        }
+      ).outputText;
+
+      const monitorModule = {
+        exports: {},
+      };
+
+      const monitorFactory = vm.runInThisContext(
+        "(function(module, exports) {" +
+          monitorCompiled +
+          "\n})"
+      );
+
+      monitorFactory(
+        monitorModule,
+        monitorModule.exports
+      );
+
+      return monitorModule.exports;
+    }
+
     switch (name) {
+
+      case "../utils/centerAppointmentsValidation": {
+        const validationPath = path.resolve(
+          __dirname,
+          "../src/utils/centerAppointmentsValidation.ts"
+        );
+
+        const validationCompiled = ts.transpileModule(
+          fs.readFileSync(validationPath, "utf8"),
+          {
+            compilerOptions: {
+              target: ts.ScriptTarget.ES2022,
+              module: ts.ModuleKind.CommonJS,
+              esModuleInterop: true,
+            },
+          }
+        ).outputText;
+
+        const validationModule = { exports: {} };
+
+        const validationFactory = vm.runInThisContext(
+          "(function(require, module, exports) {" +
+            validationCompiled +
+            "\n})"
+        );
+
+        validationFactory(
+          mockRequire,
+          validationModule,
+          validationModule.exports
+        );
+
+        return validationModule.exports;
+      }
+
+      case "../utils/centerAvailabilityValidation": {
+        const validationPath = path.resolve(
+          __dirname,
+          "../src/utils/centerAvailabilityValidation.ts"
+        );
+
+        const validationCompiled = ts.transpileModule(
+          fs.readFileSync(validationPath, "utf8"),
+          {
+            compilerOptions: {
+              target: ts.ScriptTarget.ES2022,
+              module: ts.ModuleKind.CommonJS,
+              esModuleInterop: true,
+            },
+          }
+        ).outputText;
+
+        const validationModule = { exports: {} };
+
+        const validationFactory = vm.runInThisContext(
+          "(function(require, module, exports) {" +
+            validationCompiled +
+            "\n})"
+        );
+
+        validationFactory(
+          (name) => {
+            if (name === '../types/centerSchedulePermissions') {
+              return {
+                isCenterSchedulePermissions(value) {
+                  return (
+                    value !== null &&
+                    typeof value === 'object' &&
+                    typeof value.canWriteSchedules === 'boolean' &&
+                    typeof value.canReadPrivateReasons === 'boolean'
+                  );
+                },
+              };
+            }
+
+            return mockRequire(name);
+          },
+          validationModule,
+          validationModule.exports
+        );
+
+        return validationModule.exports;
+      }
+
       case "firebase/functions":
         return {
           httpsCallable: (_functions, callableName) =>

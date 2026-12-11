@@ -51,6 +51,49 @@ service cloud.firestore {
     // bonos e historias clínicas permanecen
     // protegidos hasta implementar sus permisos.
 
+    // ==========================================
+    // SINCRONIZACION DE DISPONIBILIDAD
+    // ==========================================
+
+    function synchronizationUser() {
+      return get(
+        /databases/$(database)/documents/users/$(request.auth.uid)
+      ).data;
+    }
+
+    function synchronizationCenter(centerId) {
+      return get(
+        /databases/$(database)/documents/centers/$(centerId)
+      ).data;
+    }
+
+    function canReadAvailabilitySynchronization(centerId) {
+
+      return isAuthenticated()
+        && centerId == 'montse-main'
+        && synchronizationUser().centerId == centerId
+        && synchronizationUser().roles is list
+        && (
+          synchronizationUser().roles.hasAny(['developer'])
+          ||
+          (
+            synchronizationUser().roles.hasAny(['owner'])
+            && synchronizationCenter(centerId).ownerActivated == true
+            && synchronizationCenter(centerId).ownerUid == request.auth.uid
+          )
+        );
+    }
+
+    match /centers/{centerId}/synchronization/availability {
+
+      allow get: if
+        canReadAvailabilitySynchronization(centerId);
+
+      allow list: if false;
+
+      allow create, update, delete: if false;
+    }
+
     match /{document=**} {
       allow read, write: if false;
     }

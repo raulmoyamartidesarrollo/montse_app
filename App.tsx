@@ -1,3 +1,8 @@
+import {
+  startCenterClock,
+  stopCenterClock,
+} from './src/services/centerClock';
+
 import React, { useEffect, useRef, useState } from 'react';
 
 import {
@@ -43,6 +48,20 @@ import { colors } from './src/theme/colors';
 import SplashScreen from './src/screen/SplashScreen';
 import ActivationCodeScreen from './src/screen/ActivationCodeScreen';
 import AppNavigator from './src/navigation/AppNavigator';
+
+import {
+  clearAvailabilityCaches,
+} from './src/utils/availabilityCacheInvalidation';
+
+import {
+  startAvailabilitySynchronization,
+  stopAvailabilitySynchronization,
+  pauseAvailabilitySynchronization,
+} from './src/services/availabilitySynchronization';
+
+import {
+  ENABLE_AVAILABILITY_SYNCHRONIZATION,
+} from './src/config/availabilitySynchronization';
 import {
   ensureUserProfile,
   getUserProfile,
@@ -81,15 +100,126 @@ const [ownerActivated, setOwnerActivated] = useState<boolean | null>(null);
 
   const startTime = useRef<number>(Date.now());
 
-  // Recuperar sesión Firebase.
+  // ==================================================
+  // RELOJ CENTRALIZADO DEL CENTRO
+  // ==================================================
+
   useEffect(() => {
+
+    startCenterClock();
+
+    return () => {
+
+      stopCenterClock();
+    };
+
+  }, []);
+
+  // Recuperar sesión Firebase.
+  // Las caches pertenecen exclusivamente a la
+  // sesion autenticada actual.
+  useEffect(() => {
+
+    let observedUid: string | null | undefined;
+
     const unsubscribe = observeAuthState((user) => {
+
+      const nextUid = user?.uid ?? null;
+
+      if (nextUid !== observedUid) {
+
+        observedUid = nextUid;
+
+        stopAvailabilitySynchronization();
+
+        clearAvailabilityCaches();
+      }
+
       setCurrentUser(user);
       setAuthReady(true);
     });
 
-    return unsubscribe;
+    return () => {
+
+      unsubscribe();
+
+      stopAvailabilitySynchronization();
+
+      clearAvailabilityCaches();
+    };
+
   }, []);
+
+  // ==================================================
+  // SINCRONIZACION GLOBAL DE DISPONIBILIDAD
+  // ==================================================
+
+  const synchronizationUid =
+    currentUser?.uid ?? null;
+
+  const synchronizationAuthorized =
+    Boolean(
+      synchronizationUid &&
+      profile &&
+      profile.uid === synchronizationUid &&
+      profile.centerId === 'montse-main' &&
+      (
+        profile.roles.includes('developer') ||
+        (
+          profile.roles.includes('owner') &&
+          ownerActivated === true
+        )
+      )
+    );
+
+  useEffect(() => {
+
+    if (
+      !ENABLE_AVAILABILITY_SYNCHRONIZATION ||
+      !synchronizationUid ||
+      !synchronizationAuthorized
+    ) {
+      return;
+    }
+
+    const start = () => {
+
+      startAvailabilitySynchronization(
+        synchronizationUid
+      );
+    };
+
+    if (AppState.currentState === 'active') {
+      start();
+    }
+
+    const subscription =
+      AppState.addEventListener(
+        'change',
+        (state) => {
+
+          if (state === 'active') {
+
+            start();
+
+          } else {
+
+            pauseAvailabilitySynchronization();
+          }
+        }
+      );
+
+    return () => {
+
+      subscription.remove();
+
+      stopAvailabilitySynchronization();
+    };
+
+  }, [
+    synchronizationUid,
+    synchronizationAuthorized,
+  ]);
 
   // Cargar el perfil correspondiente a la sesión.
   useEffect(() => {

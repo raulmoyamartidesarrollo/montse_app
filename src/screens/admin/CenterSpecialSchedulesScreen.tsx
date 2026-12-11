@@ -1,3 +1,7 @@
+import {
+  useAvailabilityAutoRefresh,
+} from '../../hooks/useAvailabilityAutoRefresh';
+
 import React, {
   useCallback,
   useEffect,
@@ -503,6 +507,28 @@ export default function CenterSpecialSchedulesScreen() {
       invalidatePermissions,
     ]
   );
+
+  // ==================================================
+  // SINCRONIZACION AUTOMATICA
+  // ==================================================
+
+  useAvailabilityAutoRefresh({
+
+    isBusy: () =>
+      loadingRef.current ||
+      deletingRef.current,
+
+    onRefresh: async () => {
+
+      if (
+        focusedRef.current &&
+        navigation.isFocused()
+      ) {
+
+        await loadSchedules('refresh');
+      }
+    },
+  });
 
   // ==================================================
   // ACTUALIZAR AL ENTRAR EN LA PANTALLA

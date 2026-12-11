@@ -42,6 +42,16 @@ import {
 } from "../appointments/appointmentRepository";
 
 import {
+  readCenterAppointmentDocuments,
+  serializeCenterAppointmentDocuments,
+  type AppointmentClientAccessCache,
+} from "../appointments/appointmentDetailsRepository";
+
+import type {
+  FullCenterAppointment,
+} from "../appointments/appointmentDetailsSerializer";
+
+import {
   calculateAdminHomeMetrics,
   createRestrictedMetrics,
   resolveAdminHomePermissions,
@@ -50,6 +60,7 @@ import {
 import {
   type AdminHomeMetrics,
   type GetAdminHomeResponse,
+  type GetAdminHomeV2Response,
 } from "./adminHomeTypes";
 
 // ==================================================
@@ -80,6 +91,15 @@ interface AdminHomeClientAccess {
   exists: boolean;
 
   data: unknown;
+}
+
+export interface AdminHomeDailyMetricsOptions {
+
+  appointmentDocuments?:
+    readonly FirebaseFirestore.DocumentSnapshot[];
+
+  clientAccessCache?:
+    AppointmentClientAccessCache;
 }
 
 // ==================================================
@@ -483,7 +503,8 @@ export async function readAdminHomeUpcomingAppointments(
   transaction: FirebaseFirestore.Transaction,
   centerRef: FirebaseFirestore.DocumentReference,
   role: AppointmentManagementRole,
-  now: Date = new Date()
+  now: Date = new Date(),
+  sharedClientAccessCache?: AppointmentClientAccessCache
 ): Promise<AdminHomeUpcomingAppointments> {
 
   if (
@@ -514,6 +535,7 @@ export async function readAdminHomeUpcomingAppointments(
   const authorizedCandidates: UpcomingAppointmentCandidate[] = [];
 
   const clientAccessCache =
+    sharedClientAccessCache ??
     new Map<string, AdminHomeClientAccess>();
 
   let cursor:
@@ -715,7 +737,8 @@ export async function readAdminHomeDailyMetrics(
   centerRef: FirebaseFirestore.DocumentReference,
   centerSnapshot: FirebaseFirestore.DocumentSnapshot,
   role: AppointmentManagementRole,
-  now: Date = new Date()
+  now: Date = new Date(),
+  options: AdminHomeDailyMetricsOptions = {}
 ): Promise<AdminHomeMetrics> {
 
   // ------------------------------------------------
@@ -780,6 +803,9 @@ export async function readAdminHomeDailyMetrics(
 
         includeAppointmentClientIds:
           !permissions.canViewCenterMetrics,
+
+        appointmentDocuments:
+          options.appointmentDocuments,
       }
     );
 
@@ -832,6 +858,7 @@ export async function readAdminHomeDailyMetrics(
     }
 
     const clientAccess =
+      options.clientAccessCache ??
       new Map<string, AdminHomeClientAccess>();
 
     await readUpcomingClientAccess(
@@ -922,7 +949,8 @@ export async function readAdminHomeSummary(
   centerRef: FirebaseFirestore.DocumentReference,
   centerSnapshot: FirebaseFirestore.DocumentSnapshot,
   role: AppointmentManagementRole,
-  now: Date = new Date()
+  now: Date = new Date(),
+  options: AdminHomeDailyMetricsOptions = {}
 ): Promise<GetAdminHomeResponse> {
 
   // ------------------------------------------------
@@ -1006,14 +1034,16 @@ export async function readAdminHomeSummary(
       centerRef,
       centerSnapshot,
       role,
-      referenceNow
+      referenceNow,
+      options
     ),
 
     readAdminHomeUpcomingAppointments(
       transaction,
       centerRef,
       role,
-      referenceNow
+      referenceNow,
+      options.clientAccessCache
     ),
   ]);
 
@@ -1067,5 +1097,163 @@ export async function readAdminHomeSummary(
     metrics,
 
     upcoming,
+  };
+}
+
+
+// ==================================================
+// RECUPERAR INICIO UNIFICADO
+// ==================================================
+
+/**
+ * Recupera toda la informacion de Inicio.
+ *
+ * Reutiliza los documentos de citas de hoy
+ * para indicadores y listado de citas.
+ *
+ * La cache de pacientes pertenece exclusivamente
+ * a esta ejecucion de la transaccion.
+ *
+ * No realiza escrituras en Firestore.
+ */
+export async function readAdminHomeSummaryV2(
+  transaction: FirebaseFirestore.Transaction,
+  centerRef: FirebaseFirestore.DocumentReference,
+  centerSnapshot: FirebaseFirestore.DocumentSnapshot,
+  role: AppointmentManagementRole,
+  now: Date = new Date()
+): Promise<GetAdminHomeV2Response> {
+
+  resolveAdminHomePermissions(role);
+
+  if (
+    !(now instanceof Date) ||
+    !Number.isFinite(now.getTime())
+  ) {
+    throw new HttpsError(
+      "failed-precondition",
+      "La fecha del resumen no es valida."
+    );
+  }
+
+  const referenceNow =
+    new Date(now.getTime());
+
+  if (
+    !centerSnapshot.exists ||
+    !centerSnapshot.data() ||
+    centerSnapshot.ref.path !== centerRef.path
+  ) {
+    throw new HttpsError(
+      "failed-precondition",
+      "El centro no esta disponible."
+    );
+  }
+
+  // Validar el centro antes de consultar citas.
+  const centerName = centerSnapshot.data()?.name;
+
+  if (
+    typeof centerName !== "string" ||
+    centerName.trim().length === 0 ||
+    centerName.trim().length > 300
+  ) {
+    throw new HttpsError(
+      "failed-precondition",
+      "El nombre del centro no es valido."
+    );
+  }
+
+  const { dateISO } =
+    getAppointmentCurrentDateTime(referenceNow);
+
+  const query = {
+    fromDateISO: dateISO,
+    toDateISO: dateISO,
+  };
+
+  // ------------------------------------------------
+  // RECUPERAR CITAS DE HOY UNA SOLA VEZ
+  // ------------------------------------------------
+
+  const documents =
+    await readCenterAppointmentDocuments(
+      transaction,
+      centerRef,
+      query
+    );
+
+  // ------------------------------------------------
+  // CACHE EXCLUSIVA DE LA TRANSACCION
+  // ------------------------------------------------
+
+  const clientAccessCache:
+    AppointmentClientAccessCache = new Map();
+
+  // ------------------------------------------------
+  // SERIALIZAR CITAS Y RECUPERAR PACIENTES
+  // ------------------------------------------------
+
+  const appointments =
+    await serializeCenterAppointmentDocuments(
+      transaction,
+      centerRef,
+      role,
+      documents,
+      clientAccessCache
+    );
+
+  // ------------------------------------------------
+  // CONSERVAR SOLO CITAS AUTORIZADAS DE HOY
+  // ------------------------------------------------
+
+  const todayAppointments = appointments
+    .filter(
+      (appointment): appointment is FullCenterAppointment =>
+        appointment.visibility === "full"
+    )
+    .filter(
+      (appointment) =>
+        appointment.deleted === false &&
+        appointment.status !== "cancelled" &&
+        appointment.dateISO === dateISO
+    )
+    .sort((first, second) => {
+
+      if (first.startTime !== second.startTime) {
+        return first.startTime < second.startTime
+          ? -1
+          : 1;
+      }
+
+      if (first.id === second.id) {
+        return 0;
+      }
+
+      return first.id < second.id
+        ? -1
+        : 1;
+    });
+
+  // ------------------------------------------------
+  // REUTILIZAR DOCUMENTOS Y PACIENTES
+  // ------------------------------------------------
+
+  const summary =
+    await readAdminHomeSummary(
+      transaction,
+      centerRef,
+      centerSnapshot,
+      role,
+      referenceNow,
+      {
+        appointmentDocuments: documents,
+        clientAccessCache,
+      }
+    );
+
+  return {
+    ...summary,
+    todayAppointments,
   };
 }

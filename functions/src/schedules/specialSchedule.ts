@@ -1,3 +1,7 @@
+import {
+  validateExpectedScheduleVersion,
+} from "./scheduleDocumentVersion";
+
 import { HttpsError } from "firebase-functions/v2/https";
 
 import {
@@ -23,6 +27,11 @@ export interface SpecialScheduleInput
   extends ScheduleDay {
   dateISO: string;
   reason: string;
+}
+
+export interface SpecialScheduleUpdateInput
+  extends SpecialScheduleInput {
+  expectedVersion: string;
 }
 
 export interface SpecialScheduleDateInput {
@@ -237,6 +246,45 @@ export function validateSpecialScheduleInput(
 // ==================================================
 // VALIDAR PETICIÓN DE ELIMINACIÓN
 // ==================================================
+
+export function validateSpecialScheduleUpdateInput(
+  value: unknown
+): SpecialScheduleUpdateInput {
+  if (!isRecord(value)) {
+    throw new HttpsError(
+      "invalid-argument",
+      "La actualización del horario especial no es válida."
+    );
+  }
+
+  validateKeys(
+    value,
+    [
+      "dateISO",
+      "closed",
+      "periods",
+      "reason",
+      "expectedVersion",
+    ],
+    [],
+    "Actualizar horario especial"
+  );
+
+  const schedule = validateSpecialScheduleInput({
+    dateISO: value.dateISO,
+    closed: value.closed,
+    periods: value.periods,
+    reason: value.reason,
+  });
+
+  return {
+    ...schedule,
+    expectedVersion:
+      validateExpectedScheduleVersion(
+        value.expectedVersion
+      ),
+  };
+}
 
 export function validateSpecialScheduleDateInput(
   value: unknown

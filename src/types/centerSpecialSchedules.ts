@@ -30,6 +30,8 @@ export interface CenterSpecialSchedule
 
   updatedAt: string | null;
   updatedBy: string;
+
+  version: string;
 }
 
 // ==================================================
@@ -50,6 +52,7 @@ export interface UpdateCenterSpecialScheduleInput
   extends DailySchedule {
   dateISO: string;
   reason: string;
+  expectedVersion: string;
 }
 
 // ==================================================

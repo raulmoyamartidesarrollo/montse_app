@@ -1,3 +1,7 @@
+import {
+  useAvailabilityAutoRefresh,
+} from '../../hooks/useAvailabilityAutoRefresh';
+
 import React, {
   useCallback,
   useEffect,
@@ -117,6 +121,8 @@ export default function CenterWeeklyScheduleScreen() {
   const canWriteSchedulesRef = useRef(false);
 
   const requestIdRef = useRef(0);
+
+  const scheduleLoadingRef = useRef(false);
   const savingRef = useRef(false);
   const alertOpenRef = useRef(false);
   const mountedRef = useRef(false);
@@ -130,6 +136,8 @@ export default function CenterWeeklyScheduleScreen() {
 
   const invalidatePermissions = useCallback(() => {
     requestIdRef.current += 1;
+
+    scheduleLoadingRef.current = false;
 
     permissionsVerifiedRef.current = false;
     canWriteSchedulesRef.current = false;
@@ -146,6 +154,8 @@ export default function CenterWeeklyScheduleScreen() {
     }
 
     const requestId = ++requestIdRef.current;
+
+    scheduleLoadingRef.current = true;
 
     permissionsVerifiedRef.current = false;
     canWriteSchedulesRef.current = false;
@@ -257,11 +267,15 @@ export default function CenterWeeklyScheduleScreen() {
       }
 
     } finally {
-      if (
-        mountedRef.current &&
-        requestId === requestIdRef.current
-      ) {
-        setLoading(false);
+
+      if (requestId === requestIdRef.current) {
+
+        scheduleLoadingRef.current = false;
+
+        if (mountedRef.current) {
+
+          setLoading(false);
+        }
       }
     }
   }, [schedule, draft, original]);
@@ -282,6 +296,34 @@ export default function CenterWeeklyScheduleScreen() {
     onRefresh: loadSchedule,
     onInvalidate: invalidatePermissions,
     enabled: !saving,
+  });
+
+  // ==================================================
+  // SINCRONIZACION AUTOMATICA DEL HORARIO
+  // ==================================================
+
+  useAvailabilityAutoRefresh({
+
+    isBusy: () =>
+      savingRef.current ||
+      scheduleLoadingRef.current ||
+      discarding,
+
+    onRefresh: async () => {
+
+      if (
+        !mountedRef.current ||
+        !navigation.isFocused()
+      ) {
+        return;
+      }
+
+      // No descartar el borrador del usuario.
+      // loadSchedule comprueba la revision y
+      // conserva los cambios pendientes.
+
+      await loadSchedule(false);
+    },
   });
 
   useEffect(() => {

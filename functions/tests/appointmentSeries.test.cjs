@@ -1992,7 +1992,7 @@ test('Actualiza citas, serie, operación y bloqueo en una transacción', async (
 
   assert.equal(
     transaction.writes.length,
-    6
+    7
   );
 
   assert.equal(
@@ -2010,7 +2010,12 @@ test('Actualiza citas, serie, operación y bloqueo en una transacción', async (
   );
 
   const lockWrite =
+    transaction.writes.at(-2);
+
+  const synchronizationWrite =
     transaction.writes.at(-1);
+
+  // Validar bloqueo interno.
 
   assert.equal(lockWrite.type, 'set');
 
@@ -2024,7 +2029,63 @@ test('Actualiza citas, serie, operación y bloqueo en una transacción', async (
     { merge: true }
   );
 
+  // Validar documento de sincronizacion.
+
+  assert.equal(
+    synchronizationWrite.type,
+    'set'
+  );
+
+  assert.equal(
+    synchronizationWrite.ref.path,
+    `${CENTER_PATH}/synchronization/availability`
+  );
+
+  assert.equal(
+    synchronizationWrite.options,
+    undefined
+  );
+
+  assert.equal(
+    synchronizationWrite.data.revision,
+    lockWrite.data.revision
+  );
+
+  assert.equal(
+    synchronizationWrite.data.revision,
+    2
+  );
+
+  assert.deepEqual(
+    Object.keys(synchronizationWrite.data).sort(),
+    ['revision', 'updatedAt']
+  );
+
+  assert.ok(
+    synchronizationWrite.data.updatedAt.isEqual(
+      lockWrite.data.updatedAt
+    )
+  );
+
   assertRevision(context.mock, 2);
+
+  // Comprobar persistencia del documento.
+
+  const synchronization = context.mock.get(
+    `${CENTER_PATH}/synchronization/availability`
+  );
+
+  assert.ok(synchronization);
+
+  assert.equal(
+    synchronization.revision,
+    2
+  );
+
+  assert.deepEqual(
+    Object.keys(synchronization).sort(),
+    ['revision', 'updatedAt']
+  );
 });
 
 test('Rechaza un bloqueo corrupto sin modificar la serie', async (t) => {

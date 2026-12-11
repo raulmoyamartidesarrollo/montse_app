@@ -1,3 +1,15 @@
+import {
+  validateCenterAppointmentsResponse,
+} from './centerAppointmentsValidation';
+
+import type {
+  FullCenterAppointment,
+} from '../types/centerAppointments';
+
+import type {
+  GetAdminHomeV2Response,
+} from '../types/adminHome';
+
 // ==================================================
 // VALIDACION DE RESPUESTAS DE INICIO ADMINISTRATIVO
 // ==================================================
@@ -585,5 +597,128 @@ export function validateAdminHomeResponse(
       toDateISO: expectedToDateISO,
       appointments,
     },
+  };
+}
+
+
+// ==================================================
+// VALIDACION DE INICIO UNIFICADO
+// ==================================================
+
+export function validateAdminHomeV2Response(
+  value: unknown
+): GetAdminHomeV2Response {
+
+  const data = requireRecord(
+    value,
+    [
+      'success',
+      'timezone',
+      'calculatedAt',
+      'dateISO',
+      'center',
+      'permissions',
+      'metrics',
+      'upcoming',
+      'todayAppointments',
+    ]
+  );
+
+  const {
+    todayAppointments,
+    ...summaryData
+  } = data;
+
+  const summary =
+    validateAdminHomeResponse(summaryData);
+
+  if (
+    !Array.isArray(todayAppointments) ||
+    todayAppointments.length > 2000
+  ) {
+    invalidResponse();
+  }
+
+  const dailyResponse =
+    validateCenterAppointmentsResponse(
+      {
+        success: true,
+        timezone: summary.timezone,
+        fromDateISO: summary.dateISO,
+        toDateISO: summary.dateISO,
+        appointments: todayAppointments,
+      },
+      {
+        fromDateISO: summary.dateISO,
+        toDateISO: summary.dateISO,
+      }
+    );
+
+  const appointments: FullCenterAppointment[] = [];
+  const ids = new Set<string>();
+
+  for (const appointment of dailyResponse.appointments) {
+
+    if (
+      appointment.visibility !== 'full' ||
+      appointment.deleted !== false ||
+      appointment.dateISO !== summary.dateISO ||
+      !isValidDocumentId(appointment.id) ||
+      !isValidDocumentId(appointment.clientId) ||
+      !isValidDocumentId(appointment.serviceId) ||
+      !isValidText(appointment.patientName) ||
+      !isValidText(appointment.serviceName) ||
+      ![
+        'pending',
+        'confirmed',
+        'in_progress',
+        'completed',
+        'no_show',
+      ].includes(appointment.status) ||
+      typeof appointment.version !== 'string' ||
+      !/^-?(0|[1-9][0-9]{0,11}):[0-9]{9}$/.test(
+        appointment.version
+      ) ||
+      ids.has(appointment.id)
+    ) {
+      invalidResponse();
+    }
+
+    const start =
+      timeToMinutes(appointment.startTime);
+
+    const end =
+      timeToMinutes(appointment.endTime);
+
+    if (
+      end - start !==
+        ADMIN_HOME_APPOINTMENT_DURATION_MINUTES
+    ) {
+      invalidResponse();
+    }
+
+    const previous =
+      appointments[appointments.length - 1];
+
+    if (
+      previous &&
+      (
+        previous.startTime > appointment.startTime ||
+        (
+          previous.startTime === appointment.startTime &&
+          previous.id >= appointment.id
+        )
+      )
+    ) {
+      invalidResponse();
+    }
+
+    ids.add(appointment.id);
+    appointments.push(appointment);
+  }
+
+  return {
+    ...summary,
+    todayAppointments: appointments,
   };
 }

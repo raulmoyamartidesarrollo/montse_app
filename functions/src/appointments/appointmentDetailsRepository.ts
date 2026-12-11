@@ -38,10 +38,13 @@ interface AppointmentCandidate {
   clientId: string | null;
 }
 
-interface AppointmentClientAccessData {
+export interface AppointmentClientAccessData {
   exists: boolean;
   data: unknown;
 }
+
+export type AppointmentClientAccessCache =
+  Map<string, AppointmentClientAccessData>;
 
 // ==================================================
 // RECUPERAR IDENTIFICADOR DEL PACIENTE
@@ -77,14 +80,16 @@ function getAppointmentClientId(
 async function readAppointmentClients(
   transaction: FirebaseFirestore.Transaction,
   centerRef: FirebaseFirestore.DocumentReference,
-  clientIds: string[]
-): Promise<Map<string, AppointmentClientAccessData>> {
+  clientIds: string[],
+  cache: AppointmentClientAccessCache = new Map()
+): Promise<AppointmentClientAccessCache> {
 
-  const result =
-    new Map<string, AppointmentClientAccessData>();
+  const result = cache;
 
   const uniqueClientIds =
-    [...new Set(clientIds)];
+    [...new Set(clientIds)].filter(
+      (clientId) => !result.has(clientId)
+    );
 
   const clientsRef =
     centerRef.collection("clients");
@@ -195,38 +200,20 @@ function compareAgendaAppointments(
  *
  * No realiza escrituras en Firestore.
  */
-export async function readCenterAppointments(
+// ==================================================
+// RECUPERAR DOCUMENTOS COMPARTIDOS DE CITAS
+// ==================================================
+
+export async function readCenterAppointmentDocuments(
   transaction: FirebaseFirestore.Transaction,
   centerRef: FirebaseFirestore.DocumentReference,
-  role: AppointmentManagementRole,
   input: AppointmentDateQuery
-): Promise<CenterAgendaAppointment[]> {
-
-  // ------------------------------------------------
-  // VALIDAR ROL
-  // ------------------------------------------------
-
-  if (
-    role !== "owner" &&
-    role !== "developer"
-  ) {
-    throw new HttpsError(
-      "permission-denied",
-      "No tienes permisos para consultar la agenda."
-    );
-  }
-
-  // ------------------------------------------------
-  // VALIDAR INTERVALO
-  // ------------------------------------------------
-
-  const query =
-    validateAppointmentDateQuery(input);
+): Promise<FirebaseFirestore.QueryDocumentSnapshot[]> {
 
   const {
     fromDateISO,
     toDateISO,
-  } = query;
+  } = validateAppointmentDateQuery(input);
 
   // ------------------------------------------------
   // CONSULTAR CITAS
@@ -269,6 +256,84 @@ export async function readCenterAppointments(
     );
   }
 
+  return appointmentsSnapshot.docs;
+}
+
+export async function readCenterAppointments(
+  transaction: FirebaseFirestore.Transaction,
+  centerRef: FirebaseFirestore.DocumentReference,
+  role: AppointmentManagementRole,
+  input: AppointmentDateQuery
+): Promise<CenterAgendaAppointment[]> {
+
+  // ------------------------------------------------
+  // VALIDAR ROL
+  // ------------------------------------------------
+
+  if (
+    role !== "owner" &&
+    role !== "developer"
+  ) {
+    throw new HttpsError(
+      "permission-denied",
+      "No tienes permisos para consultar la agenda."
+    );
+  }
+
+  // ------------------------------------------------
+  // VALIDAR INTERVALO
+  // ------------------------------------------------
+
+  const query =
+    validateAppointmentDateQuery(input);
+
+  const documents =
+    await readCenterAppointmentDocuments(
+      transaction,
+      centerRef,
+      query
+    );
+
+  return serializeCenterAppointmentDocuments(
+    transaction,
+    centerRef,
+    role,
+    documents
+  );
+}
+
+// ==================================================
+// PROCESAR DOCUMENTOS COMPARTIDOS
+// ==================================================
+
+export async function serializeCenterAppointmentDocuments(
+  transaction: FirebaseFirestore.Transaction,
+  centerRef: FirebaseFirestore.DocumentReference,
+  role: AppointmentManagementRole,
+  documents: readonly FirebaseFirestore.DocumentSnapshot[],
+  clientAccessCache?: AppointmentClientAccessCache
+): Promise<CenterAgendaAppointment[]> {
+
+  if (
+    role !== "owner" &&
+    role !== "developer"
+  ) {
+    throw new HttpsError(
+      "permission-denied",
+      "No tienes permisos para consultar la agenda."
+    );
+  }
+
+  if (
+    documents.length >
+    MAX_APPOINTMENT_QUERY_DOCUMENTS
+  ) {
+    throw new HttpsError(
+      "resource-exhausted",
+      "El intervalo contiene demasiadas citas."
+    );
+  }
+
   // ------------------------------------------------
   // PREPARAR CITAS Y REFERENCIAS
   // ------------------------------------------------
@@ -278,7 +343,7 @@ export async function readCenterAppointments(
   const clientIds = new Set<string>();
 
   for (
-    const document of appointmentsSnapshot.docs
+    const document of documents
   ) {
     const occupancy =
       serializeAvailabilityAppointment(document);
@@ -313,7 +378,8 @@ export async function readCenterAppointments(
   const clients = await readAppointmentClients(
     transaction,
     centerRef,
-    [...clientIds]
+    [...clientIds],
+    clientAccessCache
   );
 
   // ------------------------------------------------
