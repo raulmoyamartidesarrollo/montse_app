@@ -11,6 +11,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors } from '../../theme/colors';
 
 type Props = {
+  onOpenAccount: () => void;
   onOpenCenterSettings: () => void;
   onOpenWeeklySchedule: () => void;
   onOpenSpecialSchedules: () => void;
@@ -18,6 +19,7 @@ type Props = {
 };
 
 export default function AdminMoreScreen({
+  onOpenAccount,
   onOpenCenterSettings,
   onOpenWeeklySchedule,
   onOpenSpecialSchedules,
@@ -167,6 +169,42 @@ export default function AdminMoreScreen({
 
             <Text style={styles.menuDescription}>
               Gestiona los periodos de vacaciones del centro
+            </Text>
+          </View>
+
+          <Ionicons
+            name="chevron-forward"
+            size={20}
+            color={colors.textMuted}
+          />
+        </Pressable>
+      </View>
+      <View style={styles.section}>
+        <Text style={styles.sectionTitle}>
+          CUENTA PERSONAL
+        </Text>
+
+        <Pressable
+          style={styles.menuItem}
+          onPress={onOpenAccount}
+          accessibilityRole="button"
+          accessibilityLabel="Mi cuenta"
+        >
+          <View style={styles.iconContainer}>
+            <Ionicons
+              name="person-circle-outline"
+              size={24}
+              color={colors.primary}
+            />
+          </View>
+
+          <View style={styles.menuText}>
+            <Text style={styles.menuTitle}>
+              Mi cuenta
+            </Text>
+
+            <Text style={styles.menuDescription}>
+              Información personal y cierre de sesión
             </Text>
           </View>
 

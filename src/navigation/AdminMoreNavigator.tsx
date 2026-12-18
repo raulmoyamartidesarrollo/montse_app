@@ -5,6 +5,8 @@ import {
 } from '@react-navigation/native-stack';
 
 import AdminMoreScreen from '../screens/admin/AdminMoreScreen';
+import AdminAccountScreen from '../screens/admin/AdminAccountScreen';
+import type { UserProfile } from '../services/users';
 import CenterSettingsScreen from '../screens/admin/CenterSettingsScreen';
 import CenterGeneralScreen from '../screens/admin/CenterGeneralScreen';
 import CenterContactScreen from '../screens/admin/CenterContactScreen';
@@ -25,6 +27,8 @@ import type { CenterSettings } from '../services/centers';
 
 export type AdminMoreStackParamList = {
   MoreHome: undefined;
+
+  Account: undefined;
 
   CenterSettings: undefined;
 
@@ -74,7 +78,11 @@ export type AdminMoreStackParamList = {
 const Stack =
   createNativeStackNavigator<AdminMoreStackParamList>();
 
-export default function AdminMoreNavigator() {
+export default function AdminMoreNavigator({
+  profile,
+}: {
+  profile: UserProfile;
+}) {
   return (
     <Stack.Navigator
       screenOptions={{
@@ -84,6 +92,9 @@ export default function AdminMoreNavigator() {
       <Stack.Screen name="MoreHome">
         {({ navigation }) => (
           <AdminMoreScreen
+            onOpenAccount={() =>
+              navigation.navigate('Account')
+            }
             onOpenCenterSettings={() =>
               navigation.navigate('CenterSettings')
             }
@@ -96,6 +107,15 @@ export default function AdminMoreNavigator() {
             onOpenVacations={() =>
               navigation.navigate('CenterVacations')
             }
+          />
+        )}
+      </Stack.Screen>
+
+      <Stack.Screen name="Account">
+        {({ navigation }) => (
+          <AdminAccountScreen
+            profile={profile}
+            onBack={() => navigation.goBack()}
           />
         )}
       </Stack.Screen>

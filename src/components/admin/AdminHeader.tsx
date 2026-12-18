@@ -1,5 +1,5 @@
 import React from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 
 import { colors } from '../../theme/colors';
@@ -7,11 +7,13 @@ import { colors } from '../../theme/colors';
 type Props = {
   title?: string;
   subtitle?: string;
+  onOpenAccount?: () => void;
 };
 
 export default function AdminHeader({
   title = 'MA FISIOTERAPIA',
   subtitle = 'Panel de administración',
+  onOpenAccount,
 }: Props) {
   return (
     <View style={styles.container}>
@@ -26,12 +28,32 @@ export default function AdminHeader({
           </View>
         </View>
 
-        <View style={styles.icon}>
-          <Ionicons
-            name="notifications-outline"
-            size={22}
-            color={colors.text}
-          />
+        <View style={styles.actions}>
+          <View style={styles.icon}>
+            <Ionicons
+              name="notifications-outline"
+              size={22}
+              color={colors.text}
+            />
+          </View>
+
+          {onOpenAccount && (
+            <Pressable
+              onPress={onOpenAccount}
+              accessibilityRole="button"
+              accessibilityLabel="Mi cuenta"
+              style={({ pressed }) => [
+                styles.icon,
+                pressed && styles.iconPressed,
+              ]}
+            >
+              <Ionicons
+                name="person-circle-outline"
+                size={27}
+                color={colors.primary}
+              />
+            </Pressable>
+          )}
         </View>
       </View>
 
@@ -78,6 +100,15 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '600',
     color: colors.secondary,
+  },
+  actions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexShrink: 0,
+  },
+  iconPressed: {
+    backgroundColor: colors.surfaceMuted,
+    borderRadius: 20,
   },
   icon: {
     width: 38,

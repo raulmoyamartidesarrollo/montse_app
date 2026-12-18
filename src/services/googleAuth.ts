@@ -81,3 +81,15 @@ return firebaseCredential.user;
     throw error;
   }
 }
+
+/**
+ * Cierra la sesión local del proveedor Google.
+ * No revoca los permisos concedidos por el usuario.
+ */
+export async function logoutFromGoogle(): Promise<void> {
+  if (Platform.OS !== 'ios' && Platform.OS !== 'android') {
+    return;
+  }
+
+  await GoogleSignin.signOut();
+}
