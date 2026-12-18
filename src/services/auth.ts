@@ -77,6 +77,34 @@ export async function resetPassword(
  * Cierra la sesión actual.
  */
 export async function logout(): Promise<void> {
+  const user = auth.currentUser;
+
+  if (!user) {
+    return;
+  }
+
+  const usesGoogle = user.providerData.some(
+    (provider) => provider.providerId === 'google.com'
+  );
+
+  if (usesGoogle) {
+    try {
+      const { logoutFromGoogle } = await import('./googleAuth');
+
+      await logoutFromGoogle();
+    } catch (error) {
+      // Un fallo del proveedor Google no debe impedir
+      // el cierre de la sesión de Firebase.
+      console.warn('No se pudo cerrar la sesión de Google:', error);
+    }
+  }
+
+  // Evitar cerrar una sesión diferente si la cuenta
+  // ha cambiado durante la operación anterior.
+  if (auth.currentUser?.uid !== user.uid) {
+    return;
+  }
+
   await signOut(auth);
 }
 

@@ -23,7 +23,7 @@ export default function AppNavigator({
   return (
     <NavigationContainer>
       {isAdmin ? (
-        <AdminNavigator />
+        <AdminNavigator profile={profile} />
       ) : (
         <PatientNavigator
           onActivateAdmin={onActivateAdmin}

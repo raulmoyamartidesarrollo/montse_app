@@ -150,7 +150,17 @@ export default function AdminHomeScreen() {
         }
       >
 
-        <AdminHeader subtitle="Gestión de la clínica" />
+        <AdminHeader
+          subtitle="Gestión de la clínica"
+          onOpenAccount={() =>
+            navigateSafely(() => {
+              navigation.navigate('Mas', {
+                screen: 'Account',
+                initial: false,
+              });
+            })
+          }
+        />
 
         <View style={styles.section}>
 

@@ -24,7 +24,10 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors } from '../theme/colors';
 import AdminHomeScreen from '../screens/admin/AdminHomeScreen';
 import AdminAgendaScreen from '../screens/admin/AdminAgendaScreen';
-import AdminMoreNavigator from './AdminMoreNavigator';
+import AdminMoreNavigator, {
+  type AdminMoreStackParamList,
+} from './AdminMoreNavigator';
+import type { UserProfile } from '../services/users';
 import AdminPatientsNavigator from './AdminPatientsNavigator';
 import AdminServicesNavigator from './AdminServicesNavigator';
 
@@ -58,7 +61,9 @@ export type AdminTabParamList = {
     | NavigatorScreenParams<AdminPatientsStackParamList>
     | undefined;
   Servicios: undefined;
-  Mas: undefined;
+  Mas:
+    | NavigatorScreenParams<AdminMoreStackParamList>
+    | undefined;
 };
 
 const Tab = createBottomTabNavigator<AdminTabParamList>();
@@ -121,7 +126,11 @@ const tabIcons: Record<
   },
 };
 
-export default function AdminNavigator() {
+export default function AdminNavigator({
+  profile,
+}: {
+  profile: UserProfile;
+}) {
   const insets = useSafeAreaInsets();
 
   return (
@@ -233,11 +242,14 @@ export default function AdminNavigator() {
 
       <Tab.Screen
         name="Mas"
-        component={AdminMoreNavigator}
         options={{
           tabBarLabel: 'Más',
         }}
-      />
+      >
+        {() => (
+          <AdminMoreNavigator profile={profile} />
+        )}
+      </Tab.Screen>
     </Tab.Navigator>
   );
 }
